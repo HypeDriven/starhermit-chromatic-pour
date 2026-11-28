@@ -33,7 +33,6 @@ export function loadSfx(): void {
   for (const name of EVENTS) {
     loadClip(`sfx/${name}.opus`).then((c) => { clips.set(name, c); }, (e: unknown) => console.warn(`sfx ${name}: ${String(e)}`));
   }
-  void renderVoices().catch((e: unknown) => console.warn(`audio: ${String(e)}`));
 }
 
 const rng = audioStream("chromatic-pour");
@@ -173,7 +172,17 @@ function voice(clip: AudioClip | undefined, bus: Bus, gain: number): void {
 }
 
 /** Each frame once the mixer runs and the notes are rendered: the music's steps and the ambience's loop by mixer time. */
+let __bedsStarted = false;
+function startBeds(): void {
+  if (__bedsStarted) return;
+  __bedsStarted = true;
+  void (async () => {
+    void renderVoices().catch((e: unknown) => console.warn(`audio: ${String(e)}`));
+  })();
+}
+
 export function update(): void {
+  startBeds();
   if (context.state !== "running" || !pulse) return;
   const now = context.currentTime;
   // ambience (a family change cross-fades)
