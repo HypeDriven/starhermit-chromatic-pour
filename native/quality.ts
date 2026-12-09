@@ -8,10 +8,9 @@
 // quality tier, with the dust motes and celebration particles scaled within
 // the tier by the level's particle budget against the tier's anchor level
 // (quantum, molecular, terrestrial, galactic), at most 4×. The runtime owns
-// what the old Graphics panel did besides: Auto and the level choice, render
-// scale and the pixel-ratio cap, adaptive resolution and the frame-rate
-// limit and readout. The old panel's per-category overrides are not offered
-// (the runtime's Options choose a level). The refracting "transmission"
+// Auto and Custom graphics modes, render scale and the pixel-ratio cap,
+// adaptive resolution, and the frame-rate limit and readout. The runtime
+// applies Custom's overrides to the scene as it draws. The refracting "transmission"
 // flask glass of High and Ultra is clear glass on the engine (it draws no
 // transmission).
 import { levelSettings, type GraphicsLevel, type LevelSettings, type QualityTier } from "starhermit:engine";

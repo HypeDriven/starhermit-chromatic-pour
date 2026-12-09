@@ -47,11 +47,11 @@ import * as render from "./render.ts";
 import * as audio from "./audio.ts";
 import { buildBoard, layoutBoard } from "./board.ts";
 import {
-  app, round, session, settings, CHASE_BOARDS, ERROR_MESSAGES, TERMINAL_HEADLINES, askConfirm, backFromSub, cancelOrPause, challengeLevel, chaseBoard,
+  app, round, session, settings, CHASE_BOARDS, ERROR_MESSAGES, SHELF_PAGE_SIZE, TERMINAL_HEADLINES, askConfirm, backFromSub, cancelOrPause, challengeLevel, chaseBoard,
   closeOverlay, colorDef, confirmYes, constraintText, currentStep, doHint, doRestart, doUndo, fmtScore, fmtTime, freshSeed,
   goModes, goProgression, goTitle, journeyLevel, leaveRound, levelName, nextJourneyStage, notify, onPlay, openOverlay, openSetup, openSub,
-  palette, pauseRound, playSubLabel, progression, refreshChase, replayLevel, resumeRound, skipPour, startChase, startDaily,
-  startLesson, startLevel, startPractice, todayKey, toast, topOverlay, totalJourneyStars, type ModeKind,
+  palette, pauseRound, playSubLabel, progression, refreshChase, replayLevel, resumeRound, startChase, startDaily,
+  startLesson, startLevel, startPractice, startSeasonLevel, startShelfLevel, todayKey, toast, topOverlay, totalJourneyStars, useShelfTool, type Level, type ModeKind,
 } from "./main.ts";
 import { DANGER, INK, INK_DIM, OK, PANEL_BORDER, currentPalette, mix } from "./style.ts";
 
@@ -72,7 +72,7 @@ function textWidth(text: string, style: string | readonly string[], kind?: "butt
 }
 const buttonWidth = (text: string, style: readonly string[]): number => textWidth(text, style, "button") + 2;
 
-interface Btn { id: string; text: string; style?: string[]; disabled?: boolean; selected?: boolean; act: () => void; content?: () => void }
+interface Btn { id: string; text: string; style?: string[]; disabled?: boolean; selected?: boolean; act: () => void; content?: () => void; tooltip?: string }
 const PLAIN = ["btn"];
 /** A button `width` wide (null: its text's); a label too long for it wraps inside. */
 function button(b: Btn, width: number | null = null): boolean {
@@ -80,6 +80,7 @@ function button(b: Btn, width: number | null = null): boolean {
   const opts: ui.ButtonOptions = {};
   if (b.disabled) opts.disabled = true;
   if (b.selected !== undefined) opts.selected = b.selected;
+  if (b.tooltip) opts.tooltip = b.tooltip;
   const s: ui.Style = width != null ? { width } : {};
   if (b.content) opts.content = b.content;
   else if (width != null && buttonWidth(b.text, style) > width) {
@@ -258,13 +259,19 @@ function profileChip(L: Layout): void {
 }
 
 // ------------------------------------------------------------------ play
-function hud(): { objective: string; progress: string; strip: string; moves: string; timer: string; danger: boolean; limit: string | null; limitDanger: boolean } {
+function parOf(level: Level): number | undefined {
+  if (typeof level.parMoves === "number") return level.parMoves;
+  try { return content.parFor(level) ?? undefined; } catch { return undefined; }
+}
+function hud(): { objective: string; progress: string; strip: string; moves: string; par: string; timer: string; danger: boolean; limit: string | null; limitDanger: boolean } {
   const s = session!;
   const st = s.state;
   const level = round.level!;
-  const total = st?.vessels.length ?? 0;
-  const done = st ? st.vessels.filter((_v: number[], i: number) => rules.isVesselComplete(st, i)).length : 0;
+  const total = level.colorCount;
+  const done = st ? st.vessels.filter((v: number[], i: number) => v.length === st.capacity && rules.isVesselComplete(st, i)).length : 0;
   const moves = st?.moves ?? 0;
+
+
   const elapsed = s.elapsedMs();
   const lim = st?.constraints?.timeLimitMs;
   const remaining = lim ? lim - elapsed : 0;
@@ -272,19 +279,35 @@ function hud(): { objective: string; progress: string; strip: string; moves: str
   const c = (st?.constraints || {}) as { moveLimit?: number; timeLimitMs?: number };
   if (c.moveLimit) { limit = tr("Moves {n} / {limit}", { n: moves, limit: c.moveLimit }); limitDanger = moves >= c.moveLimit - 3; }
   else if (c.timeLimitMs) limit = tr("Time limit {time}", { time: fmtTime(c.timeLimitMs) });
+  else if (st?.constraints?.singleUnit) limit = tr("One unit per pour");
+  const samples = st?.constraints.sampleVessels;
+  const sampling = st && samples && rules.collectingSamples(st);
+  const sampleColor = st?.constraints.sampleColor ?? 0;
+  const shuffle = round.shuffleOptions === null ? null : tr("Legal pours {n}", { n: round.shuffleOptions });
+  let objective = tr("Unify every vessel — {n} colors", { n: level.colorCount });
+  if (sampling) {
+    limit = tr("Samples {done}/2", { done: moves });
+    const sampleGoal = round.sampleWarningUntil > frame().time ? tr(rules.INVALID_MESSAGES[rules.INVALID.SAMPLE_REQUIRED])
+      : tr("Place one {color} layer in vessels {first} and {second}.", {
+        color: colorDef(sampleColor).name, first: samples[0]! + 1, second: samples[1]! + 1,
+      });
+    objective = `${tr("One unit per pour")} · ${sampleGoal}`;
+  }
   return {
-    objective: tr("Unify every vessel — {n} colors", { n: level.colorCount }),
-    progress: tr("Harmonized {done} of {total} vessels", { done, total }),
-    strip: tr("{done}/{total} unified", { done, total }),
+    objective,
+    progress: shuffle ?? tr("Harmonized {done} of {total} vessels", { done, total }),
+    strip: shuffle ?? tr("{done}/{total} unified", { done, total }),
     moves: tr(moves === 1 ? "{n} move" : "{n} moves", { n: moves }),
-    timer: lim ? `−${fmtTime(Math.max(0, remaining))}` : fmtTime(elapsed),
+    par: level.kind !== "lesson" && typeof level.parMoves === "number" ? tr("Par {par}", { par: level.parMoves }) : "",
+    timer: level.kind === "lesson" ? "" : lim ? `−${fmtTime(Math.max(0, remaining))}` : fmtTime(elapsed),
     danger: !!lim && remaining < 15000,
     limit, limitDanger,
   };
 }
-interface Action { id: string; text: string; enabled: boolean; act: () => void; hidden?: boolean }
+interface Action { id: string; text: string; enabled: boolean; act: () => void; hidden?: boolean; tooltip?: string }
 function actions(): Action[] {
   const s = session!;
+  const state = s.state;
   const busy = round.inputLocked || !(app.phase === "active" || app.phase === "tutorial");
   const list: Action[] = [
     { id: "btn-undo", text: tr("Undo"), enabled: !!s.canUndo && !busy, act: doUndo },
@@ -292,6 +315,12 @@ function actions(): Action[] {
     { id: "btn-restart", text: tr("Restart"), enabled: !busy, act: doRestart },
     { id: "btn-pause", text: tr("Pause"), enabled: app.phase === "active", act: pauseRound },
   ];
+  if (state?.constraints.extraVessel && !state.extraVesselUsed) {
+    const ready = rules.canAddVessel(state);
+    list.splice(2, 0, { id: "btn-extra-vessel", text: tr("Extra vessel"), enabled: ready && !busy,
+      tooltip: ready ? undefined : tr(rules.INVALID_MESSAGES[rules.INVALID.SPARE_NOT_EARNED]), act: () => useShelfTool("add-vessel") });
+  }
+  if (state?.constraints.shuffle) list.splice(2, 0, { id: "btn-shuffle", text: tr("Shuffle"), enabled: !busy, act: () => useShelfTool("shuffle") });
   return list.filter((a) => !a.hidden);
 }
 function railLeft(w: number): void {
@@ -302,37 +331,64 @@ function railLeft(w: number): void {
   if (h.limit) ui.style(__l10nStyle(h.limitDanger ? "limit-danger" : "limit-badge")).id("hud-limit").label(h.limit);
   para(levelName(round.level), w, "levelname", "hud-level");
 }
+/** Why the extra vessel is locked; a blank line once earned or the round is over, so nothing shifts. */
+function spareNote(st: NonNullable<NonNullable<typeof session>["state"]>): string {
+  return st.status === "active" && !rules.canAddVessel(st) ? tr(rules.INVALID_MESSAGES[rules.INVALID.SPARE_NOT_EARNED]) : "\u00a0";
+}
 function railRight(w: number): void {
   const h = hud();
   ui.style(__l10nStyle("rail-title")).label(upper(tr("Actions")));
+  const st = session?.state;
+  if (st?.constraints.extraVessel && !st.extraVesselUsed) {
+    para(spareNote(st), w, "card-dim", "spare-requirement");
+  }
   ui.column("rail-actions", () => {
-    for (const a of actions()) button({ id: a.id, text: a.text, style: ["btn", "btn-ghost"], disabled: !a.enabled, act: () => { ui.setFocus(null); a.act(); } }, w);
+    for (const a of actions()) button({ id: a.id, text: a.text, style: ["btn", "btn-ghost"], disabled: !a.enabled, tooltip: a.tooltip, act: () => {
+      ui.setFocus(null);
+      if (topOverlay() === "drawer-right") closeOverlay();
+      a.act();
+    } }, w);
   }, { spacing: 9.6, width: w });
   ui.row("rail-status", () => {
     ui.style(__l10nStyle(h.danger ? "timer-danger" : "timer")).id("hud-timer").label(h.timer);
     ui.spacer();
+    if (h.par) ui.style(__l10nStyle("card-dim")).id("hud-par").label(h.par);
     ui.style(__l10nStyle("moves")).id("hud-moves").label(h.moves);
   }, { style: "rail-status", width: w, align: "center" });
 }
 function statusStrip(L: Layout, w: number): void {
   const h = hud();
-  ui.row("strip", () => {
-    ui.style(__l10nStyle("strip-objective")).id("strip-objective").label(h.strip);
-    ui.spacer();
-    ui.style(__l10nStyle("strip-item")).id("strip-moves").label(h.moves);
-    ui.style(__l10nStyle(h.danger ? "strip-danger" : "strip-item")).id("strip-timer").label(h.timer);
-    if (h.limit) ui.style(__l10nStyle(h.limitDanger ? "strip-danger" : "strip-item")).id("strip-limit").label(h.limit);
-  }, { style: "strip", width: w, spacing: L.shortLand ? 12.8 : 14.4, align: "center" });
+  ui.column("strip-body", () => {
+    ui.row("strip", () => {
+      ui.style(__l10nStyle("strip-objective")).id("strip-objective").label(h.strip);
+      ui.spacer();
+      ui.style(__l10nStyle("strip-item")).id("strip-moves").label(h.moves);
+      if (h.par) ui.style(__l10nStyle("strip-item")).id("strip-par").label(h.par);
+      ui.style(__l10nStyle(h.danger ? "strip-danger" : "strip-item")).id("strip-timer").label(h.timer);
+      if (h.limit) ui.style(__l10nStyle(h.limitDanger ? "strip-danger" : "strip-item")).id("strip-limit").label(h.limit);
+    }, { style: "strip", width: w, spacing: L.shortLand ? 12.8 : 14.4, align: "center" });
+    const st = session?.state;
+    if (!L.shortLand && st?.constraints.extraVessel && !st.extraVesselUsed) {
+      para(spareNote(st), w - 24, "card-dim", "strip-spare", true);
+    }
+    if (!L.shortLand && session?.state && rules.collectingSamples(session.state)) {
+      para(h.objective, w - 24, "card-dim", "samples-objective", true);
+    } else if (!L.shortLand && (round.level?.kind === "shelf" || round.level?.kind === "season")) {
+      para(levelName(round.level), w - 24, "card-dim", "strip-level", true);
+    }
+  }, { width: w, spacing: 4, align: "center" });
 }
 function tray(L: Layout): number {
   const acts = actions();
   const gap = 8;
   const w = L.lw;
-  const bw = (w - 16 - gap * (acts.length - 1)) / acts.length;
+  // Widths follow the labels, so a long one ("Extra vessel") does not break mid-word.
+  const natural = acts.map((a) => buttonWidth(a.text, ["btn", "btn-ghost", "tray-btn"]));
+  const spare = (w - 16 - gap * (acts.length - 1)) / natural.reduce((sum, n) => sum + n, 0);
   const r = ui.place("tray", "bottom-start", () => {
     ui.row("tray-row", () => {
       const list = settings.leftHanded ? [...acts].reverse() : acts;
-      for (const a of list) button({ id: `tray-${a.id}`, text: a.text, style: ["btn", "btn-ghost", "tray-btn"], disabled: !a.enabled, act: () => { ui.setFocus(null); a.act(); } }, bw);
+      for (const a of list) button({ id: `tray-${a.id}`, text: a.text, style: ["btn", "btn-ghost", "tray-btn"], disabled: !a.enabled, tooltip: a.tooltip, act: () => { ui.setFocus(null); a.act(); } }, natural[acts.indexOf(a)]! * spare);
     }, { spacing: gap, width: w - 16 });
   }, { style: "tray", width: w });
   return r.height / L.sc;
@@ -342,11 +398,10 @@ function playScreen(L: Layout): void {
   const pad = L.shortLand ? 8 : 16;
   let top = topH + pad, bottom = L.lh - pad;
   let left = pad, right = L.lw - pad;
-  if (L.phone || L.shortLand) {
-    // the status strip under the top bar, the tray along the bottom
+  if (!L.wide) {
     const r = ui.place("strip-place", { anchor: "top-start", x: 0, y: topH }, () => statusStrip(L, L.lw), { width: L.lw });
     top = topH + r.height / L.sc + (L.shortLand ? 6 : 16);
-    bottom = L.lh - tray(L) - (L.shortLand ? 6 : 12);
+    if (L.phone || L.shortLand) bottom = L.lh - tray(L) - (L.shortLand ? 6 : 12);
   }
   if (L.wide) {
     const railW = Math.min(256, Math.max(192, (L.lw - 64) * 0.2));
@@ -370,14 +425,6 @@ function playScreen(L: Layout): void {
   if (st) {
     const BL = layoutBoard(st.vessels.length, st.capacity, pw, ph, L.vw, L.vh, L.shortLand);
     ui.place("board-place", { anchor: "top-start", x: left + (pw - BL.width) / 2, y: top + (ph - BL.height) / 2 }, () => buildBoard(BL));
-  }
-  // Skip animation (the pour's choreography)
-  if (round.inputLocked && round.pour) {
-    const text = tr("Skip animation");
-    const bw = buttonWidth(text, ["btn", "btn-primary", "skip-btn"]);
-    ui.place("skip", { anchor: "top-start", x: right - bw - 16, y: bottom - 60 }, () => {
-      button({ id: "btn-skip", text, style: ["btn", "btn-primary", "skip-btn"], act: skipPour });
-    });
   }
   lessonCard(L, left, pw, bottom);
   playfieldDrag(L, left, top, pw, ph);
@@ -536,6 +583,8 @@ const MODE_CARDS: { kind: ModeKind; name: string; rules: string; duration: strin
   { kind: "practice", name: N("Practice"), rules: N("Your difficulty, your seed. Experiment freely."), duration: N("You choose"), ranked: false, assists: N("Undo & hints allowed") },
   { kind: "challenge", name: N("Challenge"), rules: N("Constrained brews: move limits, time limits, no undo."), duration: N("2–5 minutes"), ranked: true, assists: N("As the constraint allows") },
   { kind: "score-chase", name: N("Score chase"), rules: N("One board, endless rivalry. Climb the global or friends ladder."), duration: N("~3 minutes"), ranked: true, assists: N("Assists allowed, recorded") },
+  { kind: "season", name: N("Seasonal draughts"), rules: N("Winter and harvest sets with their own colors."), duration: N("2–5 minutes"), ranked: false, assists: N("Assists allowed, recorded") },
+  { kind: "shelf", name: N("Shelf catalogue"), rules: N("Fixed draughts beyond the Journey."), duration: N("2–5 minutes"), ranked: false, assists: N("Assists allowed, recorded") },
 ];
 function badge(ranked: boolean, text: string): void {
   ui.style(__l10nStyle("badge"), ...__l10nStyle((ranked ? ["badge-ranked"] : []))).label(upper(text));
@@ -543,7 +592,7 @@ function badge(ranked: boolean, text: string): void {
 function modesScreen(L: Layout): void {
   screen("modes", L, 1152, (w) => {
     heading("h1", tr("Choose your working"), w, "modes-h");
-    para(tr("Every mode uses the same rule: pour contiguous color layers until each vessel is empty or holds one color."), w, "lede");
+    para(tr("Liquids only pour onto a matching color or into an empty vessel."), w, "lede");
     cardGrid("mode-grid", MODE_CARDS.length, w, 256, 14.4, (i, cw) => {
       const m = MODE_CARDS[i]!;
       const ci = cw - 36;
@@ -574,11 +623,66 @@ function setupScreen(L: Layout): void {
       case "practice": setupPractice(w); break;
       case "challenge": setupChallenge(w); break;
       case "daily": setupDaily(w); break;
+      case "season": setupSeason(w); break;
+      case "shelf": setupShelf(w); break;
       case "score-chase": setupChase(w); break;
       case "lesson": setupLearn(w); break;
     }
     button({ id: "btn-setup-back", text: tr("All modes"), style: ["btn", "btn-ghost"], act: goModes }, w);
   });
+}
+
+function setupSeason(w: number): void {
+  const day = todayKey();
+  const season = content.activeSeason(day);
+  if (!season) {
+    setupHeader(w, tr("Seasonal draughts"), tr("Harvest opens in October. Winter opens in December."), false);
+    return;
+  }
+  setupHeader(w, tr(season.name), tr("Available through {date} UTC", { date: `${day.slice(0, 7)}-31` }), false);
+  const records = progression().seasons as Record<string, { stars: number }>;
+  cardGrid("season-grid", season.levels.length, w, 220, 14.4, (i, cw) => {
+    const entry = season.levels[i]!;
+    if (ui.style(__l10nStyle("card"), __l10nStyle({ width: cw, minHeight: 100 })).id(i ? entry.id : "season-first").button(levelName(entry), {
+      content: () => ui.column(entry.id, () => {
+        heading("h2", levelName(entry), cw - 36);
+        const record = records[entry.id];
+        if (record) stars(record.stars, 19, currentPalette().accent, tr("{n} of 3 stars", { n: record.stars }));
+      }, { spacing: 8, width: cw - 36 }),
+    })) startSeasonLevel(entry);
+  });
+}
+
+function setupShelf(w: number): void {
+  const batch = content.SHELF_BATCHES[app.shelfBatch]!;
+  const first = batch.start + app.shelfPage * SHELF_PAGE_SIZE;
+  const end = Math.min(batch.start + batch.count, first + SHELF_PAGE_SIZE);
+  const records = progression().shelf as Record<string, { stars: number }>;
+  setupHeader(w, tr("Shelf catalogue"), tr("{done} of {total} draughts cleared", {
+    done: Object.keys(records).length, total: content.SHELF_COUNT,
+  }), false);
+  if (app.shelfContinue >= first && app.shelfContinue < end) {
+    button({ id: "shelf-first", text: tr("Next: {name}", { name: tr("Draught {n}", { n: app.shelfContinue + 1 }) }),
+      style: ["btn", "btn-primary"], act: () => startShelfLevel(app.shelfContinue) });
+  }
+  flow("shelf-batches", content.SHELF_BATCHES.map((_, index) => ({
+    id: `shelf-batch-${index + 1}`, text: tr("Batch {n}", { n: index + 1 }), selected: index === app.shelfBatch,
+    act: () => { app.shelfBatch = index; app.shelfPage = 0; },
+  })), w);
+  heading("h2", tr("Draughts {first}–{last}", { first: first + 1, last: end }), w, "shelf-range");
+  const pages = Math.ceil(batch.count / SHELF_PAGE_SIZE);
+  flow("shelf-pages", Array.from({ length: pages }, (_, page) => {
+    const offset = batch.start + page * SHELF_PAGE_SIZE;
+    return { id: `shelf-page-${page + 1}`, text: `${offset + 1}–${Math.min(offset + SHELF_PAGE_SIZE, batch.start + batch.count)}`,
+      style: ["btn", "btn-ghost"], selected: page === app.shelfPage, act: () => { app.shelfPage = page; } };
+  }), w);
+  flow("shelf-draughts", Array.from({ length: end - first }, (_, offset) => {
+    const index = first + offset;
+    const id = `shelf-${String(index + 1).padStart(4, "0")}`;
+    const record = records[id];
+    const text = tr("Draught {n}", { n: index + 1 });
+    return { id, text: record ? `${text} · ${tr("{n} of 3 stars", { n: record.stars })}` : text, act: () => startShelfLevel(index) };
+  }), w);
 }
 function setupJourney(w: number): void {
   setupHeader(w, tr("The Journey"), tr("Forty stages of growing subtlety. Mastery stages (◆) test combined mechanics."), false);
@@ -662,7 +766,7 @@ function setupDaily(w: number): void {
   setupHeader(w, tr("Daily draught — {date}", { date }), tr("One shared shelf per UTC day, synchronized to the host clock. Identical recipe for every alchemist."), true);
   const best = storage.loadBestScore(level.id) as { score?: number } | null;
   ui.column("daily-panel", () => {
-    para(`${tr("{colors} colors · par {par} moves", { colors: level.colorCount, par: level.parMoves ?? "—" })} · ${constraintText(level.constraints)}`, w - 40, "body", "daily-info");
+    para(`${tr("{colors} colors · par {par} moves", { colors: level.colorCount, par: parOf(level) ?? "—" })} · ${constraintText(level.constraints)}`, w - 40, "body", "daily-info");
     para(best ? tr("Your best today: {score}", { score: fmtScore(best.score ?? 0) }) : tr("You have not attempted today’s draught."), w - 40, "card-dim", "daily-best");
   }, { style: "panel", width: w, spacing: 8 });
   button({ id: "btn-daily-start", text: tr("Pour today’s draught"), style: ["btn", "btn-primary"], act: startDaily });
@@ -734,8 +838,9 @@ function resultsScreen(L: Layout): void {
   screen("results", L, 704, (w) => {
     const headlineKey = TERMINAL_HEADLINES[v.reason || ""] || (v.complete ? N("Shelf harmonized!") : N("The shelf resists"));
     heading("results-h1", tr(headlineKey), w, "results-headline");
-    art(v.complete ? "assets/results-harmonized.webp" : "assets/results-resists.webp", w, Math.min(w * 9 / 16, Math.max(112, Math.min(L.vh * 26, 240))), "results-art", false);
+    art(v.complete ? "assets/results-harmonized.webp" : "assets/results-resists.webp", w, Math.min(w * 9 / 16, Math.max(80, Math.min(L.vh * 14, 150))), "results-art", false);
     if (v.complete && round.modeKind === "journey" || (v.complete && v.stars > 0)) stars(v.stars, 28.8, pal.accent, tr("{n} of 3 stars", { n: v.stars }));
+    if (v.complete) gardenView(w, progression().gardenClears);
     const bd = (r.score.breakdown || []) as { label: string; value: number }[];
     const neg = new Set<number>();
     const rows: string[][] = bd.map((row, i) => { if (row.value < 0) neg.add(i); return [tr(row.label), `${row.value < 0 ? "−" : ""}${fmtScore(Math.abs(row.value))}`]; });
@@ -773,6 +878,48 @@ function resultsScreen(L: Layout): void {
       { id: "btn-results-progress", text: tr("View progress"), style: ["btn", "btn-ghost"], act: goProgression },
     ], w);
   });
+}
+
+function gardenView(width: number, clears: number): void {
+  const { phase, blooms } = storage.gardenGrowth(clears);
+  const name = [tr("Seed planted"), tr("Leaf"), tr("Bud"), tr("Flower")][phase]!;
+  ui.row("glass-garden", () => {
+    ui.widget("", {
+      role: "none", size: { width: 72, height: 68 },
+      draw: (rect, state) => {
+        const u = state.scale;
+        const px = (x: number): number => rect.x + x * u;
+        const py = (y: number): number => rect.y + y * u;
+        const disc = (x: number, y: number, r: number, color: string): void => draw.circle(px(x), py(y), r * u, color);
+        const poly = (points: [number, number][], color: string): void => draw.polygon(points.map(([x, y]) => [px(x), py(y)]), color);
+        draw.roundRect(px(14), py(41), 44 * u, 25 * u, 9 * u, "#8ed7d356");
+        draw.roundRect(px(18), py(53), 36 * u, 9 * u, 4 * u, "#8f614f");
+        draw.roundRect(px(12), py(40), 48 * u, 5 * u, 2.5 * u, "#a3e3d8a0");
+        draw.roundRect(px(18), py(47), 3 * u, 12 * u, 1.5 * u, "#e7fff7a0");
+        if (!phase) { disc(36, 52, 3, "#fde4a2"); return; }
+        draw.roundRect(px(34.5), py(phase === 1 ? 26 : 17), 3 * u, (phase === 1 ? 29 : 38) * u, 1.5 * u, "#78b884");
+        poly([[36, 40], [27, 31], [16, 28], [20, 38], [28, 43]], "#6dca90");
+        poly([[36, 33], [42, 23], [53, 20], [51, 31], [44, 36]], "#8ed599");
+        if (phase === 2) {
+          disc(36, 15, 7, "#cb9ad5");
+          poly([[29, 16], [36, 21], [43, 16], [37, 10]], "#ecc2ec");
+        }
+        if (phase === 3) {
+          for (let petal = 0; petal < 5; petal++) {
+            const angle = petal * Math.PI * 2 / 5;
+            disc(36 + Math.sin(angle) * 7, 13 - Math.cos(angle) * 7, 5.3, "#edb0da");
+          }
+          disc(36, 13, 4.3, "#ffd57e");
+        }
+      },
+    });
+    const textWidth = width - 124;
+    ui.column("garden-status", () => {
+      heading("h2", tr("Glass garden"), textWidth);
+      para(`${name} · ${tr("Blooms grown {n}", { n: blooms })}`, textWidth, "body", "garden-growth");
+      para(tr("Clears until the next bloom {n}", { n: 3 - (clears % 3) }), textWidth, "card-dim", "garden-next");
+    }, { spacing: 4, width: textWidth });
+  }, { style: "panel", width, spacing: 12, align: "center" });
 }
 
 // --- how to pour ---
@@ -941,6 +1088,7 @@ function progressionScreen(L: Layout): void {
   const accent = currentPalette().accent;
   screen("progression", L, 1152, (w) => {
     heading("h1", tr("The ledger of the shelf"), w, "progress-h");
+    gardenView(w, p.gardenClears);
     const masteryStages = J.filter((e) => e.mastery);
     const masteryDone = masteryStages.filter((e) => (p.journey as Record<string, unknown>)[e.id]);
     const masteryList = (p.mastery && p.mastery.completed) || [];
@@ -1036,8 +1184,8 @@ function confirmOverlay(L: Layout): void {
   dialogFrame("confirm", tr(c.title), L, 416, (w) => {
     para(tr(c.body), w, "body", "confirm-body");
     stack("confirm-buttons", [
-      { id: "btn-confirm-yes", text: tr(c.confirm), style: ["btn", "btn-danger"], act: confirmYes },
-      { id: "btn-confirm-no", text: tr("Cancel"), style: ["btn", "btn-ghost"], act: closeOverlay },
+      { id: "btn-confirm-yes", text: tr(c.confirm), style: ["btn", c.positive ? "btn-primary" : "btn-danger"], act: confirmYes },
+      { id: "btn-confirm-no", text: c.positive ? tr("Close") : tr("Cancel"), style: ["btn", "btn-ghost"], act: closeOverlay },
     ], w);
   });
 }
@@ -1088,6 +1236,10 @@ function errorBanner(L: Layout): void {
 export { cancelOrPause, OK, DANGER, INK_DIM, toast, palette };
 
 export function drawScreens(): void {
+  if (render.usesFlatBackground()) {
+    const { width, height } = frame();
+    draw.rect(0, 0, width, height, currentPalette().bg);
+  }
   if (app.screen !== "help") { drawScreensImmediate(); return; }
   const actions = ["focus_next","focus_prev","focus_up","focus_down","confirm","cancel","pause","undo","hint","restart","camera_reset"];
   const version = JSON.stringify([(app as any).settings ?? (app as any).options ?? {}, (platform as any).options ?? {}, actions.map((action) => bindings(action))]);

@@ -1,0 +1,28 @@
+# viewport 960x600
+until 300 Daily draught
+frames 20
+touch =Journey
+until 120 The Journey
+frames 20
+touch Emberwine Prelude
+until 240 Vessel 4: empty
+frames 60
+touch Vessel 1:
+frames 8
+touch Vessel 4:
+frames 60
+touch Vessel 3:
+frames 8
+touch Vessel 4:
+until 60 Liquids only pour onto a matching color or into an empty vessel.
+expect =1 move
+frames 12
+save refused-pour-feedback
+touch Vessel 4:
+frames 8
+touch Vessel 2:
+frames 8
+touch Vessel 4:
+until 120 =2 moves
+expect Vessel 4: 2 layers, top Emberwine
+save refused-pour-recovered

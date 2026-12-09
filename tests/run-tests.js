@@ -8,7 +8,8 @@ import { GameSession } from '../js/session.js';
 import { createRng } from '../js/rng.js';
 import * as storage from '../js/storage.js';
 import {
-  CONTENT_VERSION, COLOR_SETS, THEMES, DIFFICULTIES, LESSONS, JOURNEY, CHALLENGES,
+  CONTENT_VERSION, COLOR_SETS, THEMES, DIFFICULTIES, LESSONS, JOURNEY, CHALLENGES, SEASONS, SHELF_COUNT, SHELF_BATCHES,
+  activeSeason, shelfLevel,
   dailyLevel, practiceLevel, buildLevelState, getLevelById, parFor, validateContent,
 } from '../js/content.js';
 
@@ -50,6 +51,92 @@ function firstLegalPour(state) {
   assert(pours.length > 0, 'expected at least one legal pour');
   return pours[0];
 }
+
+test('drop-by-drop moves a single layer and the standard rules still pour a run', () => {
+  const level = getLevelById('c-dropwise');
+  const single = buildLevelState(level);
+  const normal = buildLevelState({ ...level, constraints: {} });
+  eq(rules.canPour(single, 0, 3).layers, 1);
+  eq(rules.canPour(normal, 0, 3).layers, 2);
+  assert(rules.hashState(single) !== rules.hashState(normal));
+  const firstSample = rules.applyCommand(single, { type: 'pour', id: 'sample-a', from: 0, to: 3 }).state;
+  assert(rules.collectingSamples(firstSample));
+  eq(rules.canPour(firstSample, 0, 3).reason, rules.INVALID.SAMPLE_REQUIRED);
+  eq(rules.canPour(firstSample, 0, 4).layers, 1);
+  const proof = rules.solve(single);
+  assert(proof.solvable);
+  const session = new GameSession(level, { now: () => 0 });
+  session.start();
+  for (const [from, to] of proof.moves) {
+    const result = session.pour(from, to);
+    eq(result.events.find((event) => event.type === 'pour')?.layers, 1);
+  }
+  assert(rules.isSolved(session.state));
+});
+
+test('spare vessel is earned after completing one color and can be placed once', () => {
+  const constraints = { extraVessel: true };
+  const state = makeState([[0, 0], [0, 0], [1, 2, 1, 2], [2, 1, 2, 1], []], { colorCount: 3, constraints });
+  const command = { type: 'add-vessel', id: 'extra1' };
+  eq(rules.applyCommand(state, command).error.reason, rules.INVALID.SPARE_NOT_EARNED);
+  const earned = rules.applyCommand(state, { type: 'pour', id: 'finish0', from: 0, to: 1 }).state;
+  const placed = rules.applyCommand(earned, command).state;
+  deepEq(placed.vessels, [...earned.vessels, []]);
+  eq(placed.moves, earned.moves);
+  assert(placed.extraVesselUsed);
+  assert(rules.applyCommand(placed, command).duplicate);
+  eq(rules.applyCommand(placed, { ...command, id: 'extra2' }).error.reason, rules.INVALID.SPARE_ALREADY_PLACED);
+});
+
+test('shuffle keeps colors and completed vessels, and Undo restores the prior shelf', () => {
+  const level = { id: 'shuffle-test', seed: 'shuffle-test', colorCount: 3, constraints: { shuffle: true },
+    vessels: [[0, 0, 0, 0], [1, 2, 1, 2], [2, 1, 2, 1], [], []] };
+  const session = new GameSession(level, { now: () => 0 });
+  const before = session.start();
+  assert(session.shelfAction('shuffle').ok);
+  assert(JSON.stringify(session.state.vessels) !== JSON.stringify(before.vessels));
+  deepEq(session.state.vessels.flat().sort(), before.vessels.flat().sort());
+  deepEq(session.state.vessels[0], before.vessels[0]);
+  eq(session.state.moves, before.moves);
+  assert(rules.solve(session.state).solvable);
+  assert(session.undo());
+  deepEq(session.state.vessels, before.vessels);
+});
+
+test('the glass garden grows only on clears and keeps the furthest saved growth', () => {
+  const before = storage.loadProgression();
+  const level = { id: 'garden-test', kind: 'practice', colorCount: 3, parMoves: 6 };
+  try {
+    storage.saveProgression({});
+    eq(storage.recordResult(level, { complete: false }).progression.gardenClears, 0);
+    for (let clearCount = 1; clearCount <= 3; clearCount++) {
+      const record = storage.recordResult(level, { complete: true, moves: 6 });
+      deepEq(storage.gardenGrowth(record.progression.gardenClears), { phase: clearCount, blooms: clearCount === 3 ? 1 : 0 });
+    }
+    deepEq(storage.gardenGrowth(4), { phase: 1, blooms: 1 });
+    eq(storage.mergeProgression(storage.loadProgression(), { gardenClears: 2 }).gardenClears, 3);
+  } finally {
+    storage.saveProgression(before);
+  }
+});
+
+test('season windows and fixed shelf batches expose distinct verified layouts', () => {
+  eq(activeSeason('2026-09-30'), null);
+  eq(activeSeason('2026-10-01').id, 'harvest');
+  eq(activeSeason('2026-10-31').id, 'harvest');
+  eq(activeSeason('2026-11-01'), null);
+  eq(activeSeason('2026-12-01').id, 'winter');
+  eq(activeSeason('2026-12-31').id, 'winter');
+  eq(activeSeason('2027-01-01'), null);
+  assert(SEASONS[0].colors[0].hex !== SEASONS[1].colors[0].hex);
+  eq(SHELF_COUNT, 2400);
+  eq(SHELF_BATCHES.length, 12);
+  eq(getLevelById('shelf-0001').id, shelfLevel(0).id);
+  eq(getLevelById('shelf-2400').colorCount, 10);
+  eq(shelfLevel(SHELF_COUNT), null);
+  const fingerprints = Array.from({ length: SHELF_COUNT }, (_, index) => JSON.stringify(shelfLevel(index).vessels));
+  eq(new Set(fingerprints).size, SHELF_COUNT);
+});
 
 // ---------------------------------------------------------------------------
 // 1. Legal actions
@@ -477,7 +564,7 @@ test('content: validateContent proves every shipped level', () => {
   const r = validateContent({ maxNodes: 120000 });
   if (!r.ok) console.error('     problems:', r.problems);
   assert(r.ok, `validateContent failed: ${r.problems.join('; ')}`);
-  eq(r.checked, JOURNEY.length + CHALLENGES.length + 7);
+  eq(r.checked, JOURNEY.length + CHALLENGES.length + SEASONS.reduce((total, season) => total + season.levels.length, 0) + SHELF_COUNT + 7);
   eq(r.parUpdates.length, r.checked);
   for (const u of r.parUpdates) assert(Number.isInteger(u.parMoves) && u.parMoves > 0, `bad par for ${u.id}`);
 });
@@ -516,7 +603,7 @@ test('content: structure (themes, palettes, journey, lessons, challenges)', () =
       assert(['select', 'pour', 'pour-color', 'undo', 'restart'].includes(st.require.kind), `${l.id} require kind`);
     }
   }
-  eq(CHALLENGES.length, 6, '6 challenges');
+  eq(CHALLENGES.length, 7, '7 challenges');
   assert(DIFFICULTIES.map((d) => d.id).join(',') === 'apprentice,journeyman,adept,master');
   eq(getLevelById('j01').id, 'j01');
   eq(getLevelById(CHALLENGES[0].id).id, CHALLENGES[0].id);
@@ -560,7 +647,8 @@ test('content: lesson required actions are legal when played through in order', 
           applyPour(req.from, req.to);
         }
       } else if (req.kind === 'pour-color') {
-        const p = rules.legalPours(state, { includePointless: true }).find((x) => x.color === req.color);
+        const p = rules.legalPours(state, { includePointless: true }).find((x) =>
+          x.color === req.color && (req.from == null || x.from === req.from));
         assert(p, `${lesson.id}: no legal pour of color ${req.color}`);
         applyPour(p.from, p.to);
       } else if (req.kind === 'undo') {

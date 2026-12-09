@@ -291,7 +291,7 @@ function parMovesFor(params) {
   if (par !== undefined) return par;
   par = null;
   try {
-    par = content.parFor({ ...params, constraints: {}, parMoves: null }, { maxNodes: 200000 });
+    par = content.parFor({ ...params, parMoves: null }, { maxNodes: 200000 });
   } catch { /* fall through */ }
   if (!Number.isInteger(par)) par = params.colorCount * 4; // fallback mirrors scoreState default
   parCache.set(params.id, par);

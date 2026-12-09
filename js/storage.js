@@ -24,6 +24,9 @@ const PROGRESSION_DEFAULTS = {
   achievements: {},   // key -> iso timestamp
   mastery: { completed: [] },
   sessionsPlayed: 0,
+  gardenClears: 0,
+  seasons: {},
+  shelf: {},
   lastStreakDay: null,
   streak: 0,
 };
@@ -158,11 +161,14 @@ export function normalizeProgression(p) {
   const out = { ...base, ...p };
   if (!isPlainObject(out.journey)) out.journey = {};
   if (!isPlainObject(out.dailies)) out.dailies = {};
+  if (!isPlainObject(out.seasons)) out.seasons = {};
+  if (!isPlainObject(out.shelf)) out.shelf = {};
   if (!isPlainObject(out.achievements)) out.achievements = {};
   if (!isPlainObject(out.mastery) || !Array.isArray(out.mastery.completed)) {
     out.mastery = { completed: [] };
   }
   if (typeof out.sessionsPlayed !== 'number' || out.sessionsPlayed < 0) out.sessionsPlayed = 0;
+  if (!Number.isSafeInteger(out.gardenClears) || out.gardenClears < 0) out.gardenClears = 0;
   if (typeof out.streak !== 'number' || out.streak < 0) out.streak = 0;
   if (typeof out.lastStreakDay !== 'string') out.lastStreakDay = null;
   out.version = 1;
@@ -175,6 +181,11 @@ export function loadProgression() {
 
 export function saveProgression(p) {
   writeJson(PREFIX + 'progression', normalizeProgression(p));
+}
+
+export function gardenGrowth(clears) {
+  const count = Number.isSafeInteger(clears) && clears > 0 ? clears : 0;
+  return { phase: count ? (count - 1) % 3 + 1 : 0, blooms: Math.floor(count / 3) };
 }
 
 // Erase local bests and archived replays (used by "reset all progress").
@@ -198,7 +209,8 @@ function computeStars(levelDef, result) {
   const par = typeof levelDef.parMoves === 'number' && levelDef.parMoves > 0
     ? levelDef.parMoves : Infinity;
   const moves = typeof result.moves === 'number' ? result.moves : Infinity;
-  if (moves <= par) return 3;
+  // The third star is for an unaided solve: a hint caps the round at two.
+  if (moves <= par) return result.hintsUsed > 0 ? 2 : 3;
   if (moves <= Math.ceil(par * 1.5)) return 2;
   return 1;
 }
@@ -238,17 +250,19 @@ export function recordResult(levelDef, result, { now = Date.now() } = {}) {
   const day = utcDay(now);
 
   progression.sessionsPlayed += 1;
+  if (complete && progression.gardenClears < Number.MAX_SAFE_INTEGER) progression.gardenClears += 1;
 
-  if (complete && kind === 'journey') {
-    const prev = progression.journey[id];
-    progression.journey[id] = {
+  if (complete && (kind === 'journey' || kind === 'season' || kind === 'shelf')) {
+    const stages = kind === 'journey' ? progression.journey : kind === 'season' ? progression.seasons : progression.shelf;
+    const prev = stages[id];
+    stages[id] = {
       stars: Math.max(stars, prev?.stars ?? 0),
       bestMoves: moves == null ? (prev?.bestMoves ?? null)
         : Math.min(moves, prev?.bestMoves ?? Infinity),
       bestMs: ms == null ? (prev?.bestMs ?? null)
         : Math.min(ms, prev?.bestMs ?? Infinity),
     };
-    if (levelDef.mastery && !progression.mastery.completed.includes(id)) {
+    if (kind === 'journey' && levelDef.mastery && !progression.mastery.completed.includes(id)) {
       progression.mastery.completed.push(id);
     }
   }
@@ -345,15 +359,18 @@ export function mergeProgression(local, remote) {
   const a = normalizeProgression(local);
   const b = normalizeProgression(remote);
   const minOf = (x, y) => (x == null ? (y ?? null) : y == null ? x : Math.min(x, y));
-  const journey = { ...b.journey };
-  for (const [id, rec] of Object.entries(a.journey)) {
-    const o = journey[id];
-    journey[id] = !o ? rec : {
-      stars: Math.max(rec.stars || 0, o.stars || 0),
-      bestMoves: minOf(rec.bestMoves, o.bestMoves),
-      bestMs: minOf(rec.bestMs, o.bestMs),
-    };
-  }
+  const mergeStages = (ours, theirs) => {
+    const stages = { ...theirs };
+    for (const [id, rec] of Object.entries(ours)) {
+      const other = stages[id];
+      stages[id] = !other ? rec : {
+        stars: Math.max(rec.stars || 0, other.stars || 0),
+        bestMoves: minOf(rec.bestMoves, other.bestMoves),
+        bestMs: minOf(rec.bestMs, other.bestMs),
+      };
+    }
+    return stages;
+  };
   const dailies = { ...b.dailies };
   for (const [day, rec] of Object.entries(a.dailies)) {
     const o = dailies[day];
@@ -369,9 +386,11 @@ export function mergeProgression(local, remote) {
       : (a.streak >= b.streak ? a : b);
   return normalizeProgression({
     ...b, ...a,
-    journey, dailies, achievements,
+    journey: mergeStages(a.journey, b.journey), seasons: mergeStages(a.seasons, b.seasons),
+    shelf: mergeStages(a.shelf, b.shelf), dailies, achievements,
     mastery: { completed: [...new Set([...b.mastery.completed, ...a.mastery.completed])] },
     sessionsPlayed: Math.max(a.sessionsPlayed, b.sessionsPlayed),
+    gardenClears: Math.max(a.gardenClears, b.gardenClears),
     lastStreakDay: streakSide.lastStreakDay,
     streak: streakSide.streak,
   });

@@ -2,7 +2,7 @@
 
 **Pitch:** Pour glowing layers of liquid between glass vessels on an alchemist's shelf until every vessel holds a single colour, in as few pours as you can.
 **Genre:** Sorting puzzle (water-sort family) with seeded daily competition. **Players:** 1; asynchronous global/friends score comparison. **Round length:** 1–5 minutes (3 colours ≈ 1 min, 10 colours ≈ 5 min). **Session:** 5–20 minutes.
-**Platforms:** A StarHermit engine script game (engine 1.55.0, host API 1.55): natively in the StarHermit client, and in desktop and mobile browsers through the engine's web runtime; portrait and landscape. **Rendering:** the vessel board is drawn `starhermit:ui` widgets (the playable surface, as the browser build's DOM board was); a `starhermit:scene` shelf draws the environment, lighting and celebrations behind it.
+**Platforms:** A StarHermit engine script game (engine 1.57.0, host API 1.57): natively in the StarHermit client, and in desktop and mobile browsers through the engine's web runtime; portrait and landscape. **Rendering:** the vessel board is drawn `starhermit:ui` widgets (the playable surface, as the browser build's DOM board was); a `starhermit:scene` shelf draws the environment, lighting and celebrations behind it.
 
 This document describes the game as it runs today (present tense). Anything not yet implemented is listed only in §17.
 
@@ -10,7 +10,7 @@ This document describes the game as it runs today (present tense). Anything not 
 
 | Path | Role |
 |---|---|
-| `starhermit.txt` | Manifest: `name=Chromatic Pour`, `launch=index.html`, `engine.entry=native/main.ts`, `engine.version=1.55.0`, `engine.minor=55`, `engine.capabilities=platform,storage,clipboard`, `server=score-script.js`, `cover=cover.jpg`, eleven `control.*` actions with `engine.gamepad.*` defaults and two `engine.group.*` headings. |
+| `starhermit.txt` | Manifest: `name=Chromatic Pour`, `launch=index.html`, `engine.entry=native/main.ts`, `engine.version=1.57.0`, `engine.minor=57`, `engine.capabilities=platform,storage,clipboard`, `server=score-script.js`, `cover=cover.jpg`, eleven `control.*` actions with `engine.gamepad.*` defaults and two `engine.group.*` headings. |
 | `index.html`, `starhermit-files.json` | The engine's web loader and file index, written by `npm run package` (`starhermit package --web .`); never edited by hand. |
 | `native/main.ts` | Entry: the state machine, selection and pour intents with sounds and announcements, the pour lock and Skip, undo, hints, restart, lessons, timed challenges, outcomes, input actions, lifecycle. |
 | `native/screens.ts`, `native/style.ts` | Every screen, HUD, rail, tray, dialog and toast on `starhermit:ui`; styles from `assets/ui-style.json` (converted from `tools/ui-style.css` by `npm run css`) plus per-theme and palette tokens. |
@@ -49,7 +49,9 @@ Chromatic Pour is the water-sort puzzle reframed as an alchemist's evening ritua
 
 **First 60 seconds.** A new player's Play button reads "Begin with a lesson" (`tutorialDone` false; `playSubLabel`). Pressing it opens the Learn setup with five lessons; the first, *The First Decant*, puts a 2-colour, 4-vessel shelf on screen with an instruction card ("Vessels hold layers of liquid, bottom to top. Lift one by selecting it — select the first vessel."). Each step requires the player to perform the action; a wrong vessel shakes, plays the wooden thunk and toasts the step's hint text. Steps advance with the crystal chime. Lesson 2 deliberately asks for an illegal pour so the player reads the refusal. Completing any lesson sets `tutorialDone`, and Play then continues the Journey. Players who skip lessons still meet only 3-colour stages first, and the Help screen shows four rule cards drawn with live mini-vessels plus the current key bindings.
 
-**Session shape.** Title → (daily card or Play) → 3–2–1 countdown → a round of 8–45 pours → results with a four-line score breakdown, stars (journey), achievements, personal-best delta and a "Next" button that already knows the next stage → repeat. A typical session is one daily plus two or three journey stages.
+The First Decant carries the same shelf through all three instructions. The player can see the first pour in the glass while choosing where to pour from the second vessel.
+
+**Session shape.** Title → (daily card or Play) → (ranked or timed: 3–2–1 countdown) → a round of 8–45 pours → results with a four-line score breakdown, stars (journey), achievements, personal-best delta and a "Next" button that already knows the next stage → repeat. A typical session is one daily plus two or three journey stages.
 
 **Emotional beat.** The final pour: the last vessel fills, every tube glows uniform, the shelf sparkles, the bell motif rises, and the headline reads *Shelf harmonized!* The design serves that moment of order arriving.
 
@@ -84,7 +86,7 @@ Owner of every rule below: `js/rules.js` unless stated.
 
 Worked example (journey stage 1, par 11): solved in 11 pours, 42 s, one refused pour → 10 000 + (33 − 11) × 150 = 3 300 + (3 000 − 420) = 2 580 − 50 = **15 830**. Solved in 20 pours, 2 min 10 s, no refusals → 10 000 + 1 950 + 1 700 = 13 650.
 
-**Stars (`storage.js computeStars`, journey only).** 3 if moves ≤ par, 2 if moves ≤ ceil(par × 1.5), 1 for any completion; the best of previous and new is kept.
+**Stars (`storage.js computeStars`, journey only).** 3 if moves ≤ par without a hint, 2 if moves ≤ ceil(par × 1.5) (or at par with a hint), 1 for any completion; the best of previous and new is kept.
 
 **Terminal states.** `complete/all-uniform`; `failed/move-limit-exceeded`; `failed/time-limit-exceeded`; `failed/abandoned` (`abandon()`, used by leaving a round). Once terminal, every pour is `game-over`.
 
@@ -98,12 +100,16 @@ All modes share the rules above; they differ in content, constraints and ranking
 
 | Mode | Board | Ranked | Assists | Notes |
 |---|---|---|---|---|
-| Learn | 5 lessons, 14 steps, explicit 2-colour boards | No | Hints always | Each step is its own session; step gates enforce the named vessel/colour/action. Completing any lesson sets `tutorialDone`. |
+| Learn | 5 lessons, 14 steps, explicit 2-colour boards | No | Hints always | A step can preserve the shelf from its predecessor or start a fresh setup. Step gates enforce the named vessel, colour or action. Completing any lesson sets `tutorialDone`. |
 | Journey | 40 authored stages `j01`–`j40`, seed `journey-<id>-<theme>` | No | Undo, hints | Colour count rises 3 → 10 (`3 + round(idx × 7 / 39)`): 3,3,3,4,4,4,4,4,4,5 … 9,9,10,10,10. Every 5th stage is a mastery stage (◆); stage 35 (9 colours) has one empty vessel. Theme cycles ember → tidal → grove → umbra → aurum by index. Stages unlock in order (the first stage without a record is open; everything before it stays replayable). |
 | Daily draught | `daily-YYYY-MM-DD`, seed = id, colours `5 + (dayOfYear % 4)`, theme by `dayOfYear % 5` | Yes | Allowed, recorded | Date from `platform.serverNow()` (UTC). Title card shows countdown to next UTC midnight and today's best. Server accepts only today's daily. |
 | Practice | Apprentice 4 / Journeyman 6 / Adept 8 / Master 10 colours, 2 empties; any seed string (default `brew-xxxxxx`, re-roll button) | No | Undo, hints | Local best per difficulty board key `practice-<difficulty>`. |
-| Challenge | 6 authored boards: The Measured Hand (6c, 40 moves), Ninety Heartbeats (6c, 90 s), The Lone Crucible (7c, 1 empty), No Backward Step (7c, no undo), The Grand Decant (10c, 300 s), Twin Fetters (8c, 60 moves + 120 s) | Yes | As constraints allow | Board id = challenge id; the HUD badge shows `Moves n / limit` (red within 3 of the limit) or the time limit; the timer counts down and turns red under 15 s. |
+| Challenge | Seven boards with move, time, vessel, undo or single-unit constraints | Yes | As constraints allow | Drop by Drop moves one top unit per pour. Its opening objective shows that rule alongside the two sampling targets. Other boards pour a contiguous run. |
+| Seasonal draughts | Six winter boards in December and six harvest boards in October, with distinct palettes | No | Undo, hints | The active set follows the UTC month. |
+| Shelf catalogue | 2,400 fixed, solver-verified draughts across 12 batches | No | Undo, hints | Batches add colours and change the number of spare vessels. The catalogue tracks stars and the next unsolved draught. |
 | Score chase | Master practice board with seed `chase-<date>` (Global daily) or `chase-evergreen` (Global all-time, Friends) | Yes | Allowed, recorded | Board keys `practice-master-chase-<date|evergreen>`; setup shows the top 10 from the API (or the local best offline). |
+
+On the Practice bench, harmonize a colour to earn a spare glass that can be placed once. Shuffle preserves completed vessels and reorders the remaining colours into a solvable shelf. Undo restores the earlier layout. Each clear grows the shared Glass Garden from leaf to bud to bloom, with progress visible in Results and Progress.
 
 **Progression (`storage.js`).** `progression` holds per-stage `{stars, bestMoves, bestMs}`, per-day daily bests, achievement timestamps, the mastery roll, `sessionsPlayed`, and a daily streak (any completed round counts its UTC day; consecutive days extend it, a gap resets to 1). Achievements: First Pour (first completion), Mechanic Master (any mastery stage), Steady Hands (3-day streak), Adept Clear (8+ colours), Completionist (all 40 stages). Local bests per board key; the last 20 ranked replay envelopes are archived. The Progress screen shows stars, mastery count, achievements, rounds played, streak and best daily. Settings › Data offers checksummed export/import (`checksumDoc`/`verifyDoc`, FNV-1a over canonical JSON) and a double-confirmed reset.
 
@@ -119,12 +125,13 @@ All modes share the rules above; they differ in content, constraints and ranking
 | Hint | `H` | Tray "Hint" | North (Y) |
 | Restart | `R` | Tray "Restart" | Select |
 | Recenter view | `C` | — | Right stick press |
-| Skip pour animation | Click "Skip animation" | Tap "Skip animation" | — |
 | Drawers (701–1023 px) | ☰ objective / ⚗ actions buttons in the top bar | same | — |
 
 Every action is a `control.*` action in `starhermit.txt`, rebindable (keys and gamepad buttons) in the runtime's Options (F1) › Controls, where the bindings sync with the player's account; the Help table shows the effective keys (`bindingLabel`). Lessons have no pause (as before): Pause is unavailable while a lesson runs. A press that reaches a vessel both as its widget and as the confirm action counts once.
 
-**Input locking.** `inputLocked` is true from a pour until it settles: 560 ms with motion, 0 ms under reduced motion; the "Skip animation" button appears during the lock and settles everything instantly (`skipPour`, plus `renderer.skip()`). Undo/hint/restart and vessel taps are ignored while locked; the undo button is disabled visually. Typing in the seed field holds back game actions (engine.minor 17).
+**Pressing during a pour.** A vessel press made while a pour is animating settles the pour and then applies, so no press is lost.
+
+**Input locking.** `inputLocked` is true from a pour until it settles: 560 ms with motion, 0 ms under reduced motion; the source vessel travels to the target's mouth, tips, streams and returns within the lock. Undo, hint and restart are ignored while locked (the undo button is disabled visually); a vessel press settles the pour and applies. Typing in the seed field holds back game actions (engine.minor 17).
 
 **Feedback per input.** Lift: vessel rises with a glow ring, legal targets get the `target-ok` outline, clip `select`, live-region text "Vessel 3 selected, Malachite, 2 layers." Pour: source `lifting`, destination `receiving`, new layers animate in with 70 ms stagger, `pour-start` then `pour-end`; a vessel that becomes full and uniform chimes `layer-complete`. Refusal: shake (or a red ring under reduced motion), `invalid`, assertive announcement of the reason. Hint: source/target pulse for 2.4 s, `hint`. Undo: `undo` + "Last pour undone." Countdown: `tick` on 3-2-1, `ui` on Go.
 
@@ -139,7 +146,7 @@ Every action is a `control.*` action in `starhermit.txt`, rebindable (keys and g
 **Layouts (`native/screens.ts`, from the window's size in logical pixels).**
 - ≥ 1024 wide: objective rail | playfield | actions rail; tray hidden.
 - 701–1023 wide: single column; the rails open as drawers from the ☰ objective / ⚗ actions buttons in the top bar.
-- ≤ 700 wide (portrait phone): rails hidden; the status line (unified count, moves, clock) under the top bar; bottom tray with Undo / Hint / Restart / Pause (reversed for left-handed); the lesson card above the tray.
+- ≤ 700 wide (portrait phone): rails hidden; the status line (colours unified out of the level's colour count, moves, clock; lessons show no clock) under the top bar; bottom tray with Undo / Hint / Restart / Pause (reversed for left-handed); the lesson card above the tray.
 - Landscape ≤ 500 tall: the objective rail as a narrow column, the actions rail hidden, the tray present; on the title the key art shrinks so Play sits above the fold.
 - Safe areas and the player's UI scale and text size come from the runtime; the board and shelf follow the playfield rectangle.
 
@@ -229,6 +236,14 @@ Nine locales ship: **en-US, en-GB, es-419, es-ES, de-DE, fr-FR, fr-CA, pt-BR, it
 - **Audio never required:** every cue has on-screen text and an optional caption.
 - **Assists:** hold-to-confirm (320 ms), hints toggle, lesson replay from Help, rebindable controls.
 
+**Playfield.** Outside short landscape, vessels grow into the free playfield and shrink to fit. A liquid's name is drawn only where it fits whole; its shape badge is always drawn. Tray buttons take widths in proportion to their labels.
+
+**Starting a round.** A first-time Play opens lesson 1 directly. Ranked and timed rounds count down 3-2-1; all others are live at once. The move counter shows the level's par.
+
+**Hints and ranking.** A ranked round that used a hint keeps its local best but is not posted to the leaderboard, and its results say Unranked.
+
+**After a lesson.** Completing a lesson returns to the title with a "Continue the Journey" prompt that starts the first unsolved stage; Close stays on the title.
+
 ## 12. StarHermit integration
 
 Conventions per https://wiki.starhermit.com/. All platform access is the runtime's `starhermit:platform` and `starhermit:storage` (`native/platform.ts`); the game never sees a token.
@@ -262,6 +277,7 @@ Conventions per https://wiki.starhermit.com/. All platform access is the runtime
 - `learn-lesson.play` — lesson 1 by keyboard to "Lesson complete".
 - `journey-stage.play` — Journey stage 1 solved by clicking vessels in the rules solver's order (`npm run plan -- 1`), three stars and the First Pour achievement.
 - `practice-tools.play` — Practice: hint, a pour and its undo, a lift cancelled by Escape, pause, Restart round, the goal sheet, Leave to title.
+- `refused-pour.play` — A touch pour with a mismatched colour explains the refusal and leaves the move count intact. A subsequent legal touch pour succeeds.
 - `screens.play` — Challenges, Score chase and its tabs, today's Daily, Settings and Help from the pause card.
 
 `npm run test:browser` (`tools/browser-play.mjs`) plays the packaged loader in headless Chrome at 1366×768, 390×844 and 844×390 (keyboard lesson play, a hint, taps on the shelf) and fails on any console error or warning; `node tests/server-regression.mjs` probes the dev server's API.
@@ -310,7 +326,7 @@ QA bar, as checkable statements:
 
 ## Sound, graphics and the browser
 
-The runtime provides what the browser build's page helpers did: Options › Audio (master, music, effects and interface volume, mute keeping levels, the simultaneous-voice limit), Options › Graphics (quality level, render scale, Auto or a 1–1000 FPS limit kept per device), and in browsers it keeps the context menu, long-press callout, clipboard shortcuts and text selection away from the game outside text fields.
+The runtime provides Options › Audio (master, music, effects and interface volume, mute keeping levels, and the simultaneous-voice limit) and Options › Graphics (Auto or Custom graphics, render scale and the per-device frame limit). In browsers it keeps the context menu, long-press callout, clipboard shortcuts and text selection away from the game outside text fields.
 
 <!-- regional-localization:start -->
 
@@ -320,9 +336,9 @@ The string tables include complete regional variants for `fr-BE`, `de-BE`, `en-S
 
 <!-- regional-localization:end -->
 
-## Engine 1.55.0
+## Engine 1.57.0
 
-Browser play uses the StarHermit 1.55.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+Browser play uses the StarHermit 1.57.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
 
 The help screen replays through retained native UI while its contents, options, layout and key bindings are unchanged.
 
@@ -332,4 +348,4 @@ Higher graphics tiers use native per-object motion blur for moving pieces and ef
 
 On engine 1.53.0 and later, browser play through WebGL 2 compiles a frame's shader programs together and holds that frame until they are linked, blends skinned meshes in one pass, reuses the window pass's depth, and uses a hardware WebGL 2 context when WebGPU's adapter is software.
 
-On engine 1.55.0 (host API minor 55), slow devices get the engine's resolution and quality budget at the lowest graphics levels.
+Auto uses the engine's updated startup calibration for slow mobile GPUs, including the Acer A12's PowerVR BXM-4-64. Where available, WebGPU timing guides adaptive resolution. Custom uses Auto's starting level for shelf detail and applies the player's effects settings through the runtime.

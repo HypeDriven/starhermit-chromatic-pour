@@ -25,7 +25,7 @@ import * as ui from "starhermit:ui";
 import * as rules from "../js/rules.js";
 import { tr } from "./i18n.ts";
 import { drawShape } from "./shapes.ts";
-import { app, colorDef, onVessel, round, session, settings } from "./main.ts";
+import { app, colorDef, onVessel, session, settings } from "./main.ts";
 import { DANGER, FOCUS, INK, INK_DIM, OK, currentPalette, mix } from "./style.ts";
 
 let detailed = true;
@@ -36,7 +36,6 @@ const lift = new Map<number, number>();
 let invalidAt: { i: number; t: number } | null = null;
 let hintAt: { from: number; to: number; t: number } | null = null;
 let pourAt: { from: number; to: number; layers: number; t: number } | null = null;
-let settledAt = -10;
 let focused: number | null = null;
 let lastLayout: BoardLayout | null = null;
 const now = (): number => frame().time;
@@ -47,7 +46,7 @@ export function invalid(i: number): void { invalidAt = { i, t: now() }; }
 export function hint(from: number, to: number): void { hintAt = { from, to, t: now() }; }
 export function pour(from: number, to: number, layers: number): void { pourAt = { from, to, layers, t: now() }; }
 /** The pour's choreography ended (or was skipped). */
-export function settle(): void { if (pourAt) settledAt = now(); pourAt = null; }
+export function settle(): void { pourAt = null; }
 export function vesselId(i: number): string { return `vessel-${i}`; }
 /** The vessel focused when the last frame was built, if any. */
 export function focusedIndex(): number | null { return focused; }
@@ -75,6 +74,8 @@ const clamp = (v: number, a: number, b: number): number => Math.max(a, Math.min(
 export function layoutBoard(n: number, cap: number, availW: number, availH: number, vw: number, vh: number, shortLand: boolean): BoardLayout {
   let tubeW = shortLand ? clamp(vh * 8, 35.2, 48) : clamp(vw * 7.5, 46.4, 67.2);
   let slotH = shortLand ? clamp(vh * 6, 17.6, 28.8) : clamp(vw * 4.2, 25.6, 41.6);
+  // Grow into the free playfield; the fit loop below shrinks what overflows.
+  if (!shortLand) { const grow = clamp(availH / 400, 1.4, 2); tubeW *= grow; slotH *= grow; }
   const gap = clamp(vw * 2.2, 9.6, 22.4);
   const pad = shortLand ? 8 : clamp(vw * 4, 16, 40);
   const label = 14;
@@ -133,8 +134,11 @@ const SHAPE_INK = "#140e088c";
 const LABEL_INK = "#140e08bf";
 const GLASS_EDGE = "#ece2cf57";
 
+/** Where each tube's mouth was last drawn, so a pouring vessel knows where to go. */
+const mouths = new Map<number, [number, number]>();
+
 function drawVessel(r: ui.Rect, st: ui.WidgetState, i: number, layers: number[], cap: number, L: BoardLayout, flags: {
-  selected: boolean; target: boolean; hintFrom: boolean; hintTo: boolean; invalidK: number; lifting: number; receiving: boolean; newFrom: number; pourK: number;
+  selected: boolean; target: boolean; sample: boolean; hintFrom: boolean; hintTo: boolean; invalidK: number; lifting: number; receiving: boolean; newFrom: number; pourK: number;
 }): void {
   const k = st.scale;
   const pal = currentPalette();
@@ -155,8 +159,20 @@ function drawVessel(r: ui.Rect, st: ui.WidgetState, i: number, layers: number[],
     const kk = flags.invalidK;
     shakeX = kk < 0.25 ? -6 * (kk / 0.25) : kk < 0.55 ? -6 + 11 * ((kk - 0.25) / 0.3) : kk < 0.8 ? 5 - 8 * ((kk - 0.55) / 0.25) : -3 + 3 * ((kk - 0.8) / 0.2);
   }
-  const liftPx = -(10.4 * lv + 17.6 * flags.lifting) * k;
-  const tf = tfOf(tx0 + tubeW / 2, ty0 + tubeH / 2, shakeX * k, liftPx, -4 * flags.lifting);
+  // The pouring vessel travels to the target's mouth, tips over it, and returns.
+  mouths.set(i, [tx0 + tubeW / 2, ty0]);
+  let moveX = shakeX * k, moveY = -10.4 * lv * k, tip = 0;
+  const to = flags.lifting > 0 && pourAt ? mouths.get(pourAt.to) : undefined;
+  if (to) {
+    const e = flags.lifting;
+    const side = to[0] >= tx0 + tubeW / 2 ? 1 : -1;
+    const rad = (side * 62 * Math.PI) / 180;
+    const cx = to[0] - (tubeH / 2) * Math.sin(rad), cy = to[1] - 14 * k + (tubeH / 2) * Math.cos(rad);
+    moveX += (cx - (tx0 + tubeW / 2)) * e;
+    moveY += (cy - (ty0 + tubeH / 2)) * e;
+    tip = side * 62 * e;
+  }
+  const tf = tfOf(tx0 + tubeW / 2, ty0 + tubeH / 2, moveX, moveY, tip);
   // rings and glows (the CSS box-shadows outside the tube): drawn as outset borders, since
   // a box's outer shadow would show through the translucent glass
   const rings: [number, string][] = [];
@@ -166,6 +182,7 @@ function drawVessel(r: ui.Rect, st: ui.WidgetState, i: number, layers: number[],
   else if (flags.selected) rings.push([3, pal.accent], [6, pal.accentSoft]);
   else if (flags.target) rings.push([2, mix(OK, 0.7, "transparent")]);
   else if (flags.receiving) rings.push([2, pal.accentSoft]);
+  else if (flags.sample) rings.push([2, pal.accent]);
   const footR = tubeW / 2 / k;
   const corners = [10, 10, footR, footR] as const;
   const hc = st.highContrast;
@@ -212,12 +229,22 @@ function drawVessel(r: ui.Rect, st: ui.WidgetState, i: number, layers: number[],
       box(tf, ix + iw * 0.06, y, iw * 0.88, 4 * k, { background: { type: "radial", center: { x: 0.5, y: 0.5 }, radius: "closest-side", stops: ["#ffffff8c", "#ffffff00"] } });
     }
     if (hk > 0.6) {
-      const size = Math.min(iw * 0.42, h * 0.6);
-      const [cx, cy] = pt(tf, ix + iw / 2, y + h / 2);
+      const font = __l10nFont("sans-serif");
+      const textSize = Math.max(8.8 * k, Math.min(13 * k, iw * 0.17)) * (ui.preferences().textScale ?? 1);
+      const minSize = 6.8 * k;
+      const rawWidth = draw.measureText(def.name, { size: textSize, font }).width;
+      // A name that would be cut off is left out; the shape still names the colour.
+      const room = iw - Math.min(iw * 0.25, h * 0.6) - 6 * k;
+      const label = settings.labelsOnLiquids && !tf.deg && rawWidth * minSize / textSize <= room;
+      const size = Math.min(iw * (label ? 0.25 : 0.42), h * 0.6);
+      const [cx, cy] = pt(tf, label ? ix + iw - size / 2 - 2 * k : ix + iw / 2, y + h / 2);
       drawShape(color % 10, cx, cy, size, (tf.deg * Math.PI) / 180, SHAPE_INK);
-      if (settings.labelsOnLiquids && !tf.deg) {
-        const fs = 8.8 * k * (ui.preferences().textScale ?? 1);
-        draw.text(def.name, ix + iw * 0.04, y + (h - fs * 1.2) / 2, __l10nDrawOptions({ size: fs, color: LABEL_INK, font: __l10nFont("sans-serif"), clip: { x: ix, y, width: iw * 0.96, height: h } }));
+      if (label) {
+        const available = Math.max(1, iw - size - 6 * k);
+        const fs = Math.min(textSize, Math.max(minSize, textSize * available / Math.max(1, rawWidth)));
+        const [lx, ly] = pt(tf, ix + 2 * k, y);
+        draw.text(def.name, lx, ly + (h - fs * 1.2) / 2, __l10nDrawOptions({ size: fs, color: LABEL_INK, font,
+          clip: { x: lx, y: ly, width: available, height: h } }));
       }
     }
   }
@@ -239,6 +266,12 @@ function drawVessel(r: ui.Rect, st: ui.WidgetState, i: number, layers: number[],
     }
     box(tf, tx0, ty0, tubeW, tubeH, { radius: corners, shadow: [{ inset: true, y: 2, color: "#ffffff47" }, { inset: true, y: -8, blur: 14, color: "#00000047" }] });
   }
+  // the stream falling into this vessel while the other one is tipped over it
+  if (flags.receiving && !reduced && flags.pourK > 0.2 && flags.pourK < 0.8 && layers.length) {
+    const surface = bottom - layers.length * slotH;
+    const wd = 6 * k;
+    draw.box(tx0 + (tubeW - wd) / 2, ty0 - 14 * k, wd, Math.max(0, surface - ty0 + 18 * k), { background: colorDef(layers[topIndex]!).hex, radius: wd / 2 });
+  }
   // the vessel's number under the tube
   const fsn = 11.2 * k * (ui.preferences().textScale ?? 1);
   draw.text(String(i + 1), r.x + r.width / 2, ty0 + tubeH + 5.6 * k, __l10nDrawOptions({ size: fsn, color: INK_DIM, font: __l10nFont("sans-serif"), align: "center" }));
@@ -251,7 +284,7 @@ export function buildBoard(L: BoardLayout): void {
   const state = s?.state;
   if (!s || !state) return;
   const t = now();
-  const busy = round.inputLocked || !(app.phase === "active" || app.phase === "tutorial") || app.overlays.length > 0;
+  const busy = !(app.phase === "active" || app.phase === "tutorial") || app.overlays.length > 0;
   const roundOver = state.status !== "active";
   const selected = s.selected;
   const targets = new Set<number>();
@@ -263,7 +296,6 @@ export function buildBoard(L: BoardLayout): void {
   if (hintAt && t - hintAt.t > 2.4) hintAt = null;
   if (invalidAt && t - invalidAt.t > (reduced ? 0.35 : 0.32)) invalidAt = null;
   const pourK = pourAt ? Math.min(1, (t - pourAt.t) / 0.56) : -1;
-  const settleK = Math.min(1, (t - settledAt) / 0.2);
   const n = state.vessels.length;
   focused = null;
   ui.column("board", () => {
@@ -276,11 +308,12 @@ export function buildBoard(L: BoardLayout): void {
           lv = reduced ? want : lv + (want - lv) * Math.min(1, dt * 18);
           lift.set(i, lv);
           let lifting = 0;
-          if (pourAt && pourAt.from === i && !reduced) lifting = Math.min(1, (t - pourAt.t) / 0.2);
-          else if (!pourAt && !reduced && settleK < 1 && lastPourFrom === i) lifting = 1 - settleK;
+          // out over 0.14 s, back over the last 0.14 s of the 0.56 s pour
+          if (pourAt && pourAt.from === i && !reduced) lifting = Math.max(0, Math.min(1, pourK / 0.25, (1 - pourK) / 0.25));
           const receiving = !!pourAt && pourAt.to === i;
           const flags = {
             selected: selected === i, target: targets.has(i),
+            sample: !layers.length && rules.collectingSamples(state) && !!state.constraints.sampleVessels?.includes(i),
             hintFrom: !!hintAt && hintAt.from === i, hintTo: !!hintAt && hintAt.to === i,
             invalidK: invalidAt && invalidAt.i === i ? (t - invalidAt.t) / (reduced ? 0.35 : 0.32) : -1,
             lifting, receiving,
@@ -296,9 +329,7 @@ export function buildBoard(L: BoardLayout): void {
       }, { spacing: L.gap, align: "end", justify: "center" });
     }
   }, { spacing: L.gap, align: "center" });
-  if (pourAt) lastPourFrom = pourAt.from;
 }
-let lastPourFrom = -1;
 
 // Hold to confirm: a pointer press must be held 320 ms; plain clicks are
 // ignored (keyboard and pad presses still act at once).

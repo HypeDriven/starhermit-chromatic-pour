@@ -13,6 +13,10 @@ export const INVALID = {
   SOURCE_EMPTY: 'source-empty',
   DEST_FULL: 'dest-full',
   COLOR_MISMATCH: 'color-mismatch',
+  SPARE_NOT_EARNED: 'spare-not-earned',
+  SPARE_ALREADY_PLACED: 'spare-already-placed',
+  SHUFFLE_UNAVAILABLE: 'shuffle-unavailable',
+  SAMPLE_REQUIRED: 'sample-required',
 };
 
 export const TERMINAL = {
@@ -29,6 +33,10 @@ export const INVALID_MESSAGES = {
   [INVALID.SOURCE_EMPTY]: 'That vessel is empty.',
   [INVALID.DEST_FULL]: 'The destination vessel is full.',
   [INVALID.COLOR_MISMATCH]: 'Liquids only pour onto a matching color or into an empty vessel.',
+  [INVALID.SPARE_NOT_EARNED]: 'Finish one color to earn an extra vessel.',
+  [INVALID.SPARE_ALREADY_PLACED]: 'The extra vessel is already on the shelf.',
+  [INVALID.SHUFFLE_UNAVAILABLE]: 'No different solvable shelf was found.',
+  [INVALID.SAMPLE_REQUIRED]: 'Collect one layer in each sample vessel first.',
 };
 
 // ---------------------------------------------------------------------------
@@ -60,6 +68,7 @@ export function createGame({ seed, colorCount, capacity = 4, emptyVessels = 2, c
   if (!Number.isInteger(colorCount) || colorCount < 2 || colorCount > 12) {
     throw new Error('colorCount must be an integer 2..12');
   }
+  const normalizedConstraints = normalizeConstraints(constraints);
   let initial;
   if (vessels) {
     initial = vessels.map((v) => v.slice());
@@ -75,7 +84,7 @@ export function createGame({ seed, colorCount, capacity = 4, emptyVessels = 2, c
         vessels: candidate.map((v) => v.slice()),
         turn: 0, moves: 0, invalidActions: 0, elapsedMs: 0,
         status: 'active', terminalReason: null,
-        constraints: {}, appliedCommandIds: [],
+        constraints: normalizedConstraints, appliedCommandIds: [],
       };
       const sol = solve(probe, { maxNodes: 120000 });
       if (sol.solvable && sol.depth >= wantDepth) accepted = candidate;
@@ -90,6 +99,10 @@ export function createGame({ seed, colorCount, capacity = 4, emptyVessels = 2, c
     }
     initial = accepted;
   }
+  if (normalizedConstraints.sampleVessels && (normalizedConstraints.sampleColor >= colorCount ||
+      normalizedConstraints.sampleVessels.some((index) => !initial[index] || initial[index].length))) {
+    throw new Error('sample vessels must be empty and the sample color must exist');
+  }
   return {
     version: RULES_VERSION,
     seed,
@@ -102,7 +115,8 @@ export function createGame({ seed, colorCount, capacity = 4, emptyVessels = 2, c
     elapsedMs: 0,
     status: 'active',
     terminalReason: null,
-    constraints: normalizeConstraints(constraints),
+    constraints: normalizedConstraints,
+    ...(normalizedConstraints.extraVessel ? { extraVesselUsed: false } : {}),
     appliedCommandIds: [],
   };
 }
@@ -112,6 +126,15 @@ function normalizeConstraints(c) {
   if (Number.isInteger(c.moveLimit) && c.moveLimit > 0) out.moveLimit = c.moveLimit;
   if (Number.isInteger(c.timeLimitMs) && c.timeLimitMs > 0) out.timeLimitMs = c.timeLimitMs;
   if (c.noUndo) out.noUndo = true;
+  if (c.singleUnit) out.singleUnit = true;
+  if (c.extraVessel) out.extraVessel = true;
+  if (c.shuffle) out.shuffle = true;
+  if (out.singleUnit && Number.isInteger(c.sampleColor) && c.sampleColor >= 0 &&
+      Array.isArray(c.sampleVessels) && c.sampleVessels.length === 2 && new Set(c.sampleVessels).size === 2 &&
+      c.sampleVessels.every((index) => Number.isInteger(index) && index >= 0)) {
+    out.sampleColor = c.sampleColor;
+    out.sampleVessels = c.sampleVessels.slice();
+  }
   return out;
 }
 
@@ -145,6 +168,45 @@ export function isSolved(state) {
   return vesselsSolved(state.vessels, state.capacity);
 }
 
+export function collectingSamples(state) {
+  return state.moves < (state.constraints.sampleVessels?.length ?? 0);
+}
+
+export function canAddVessel(state) {
+  return state.status === 'active' && !!state.constraints.extraVessel && !state.extraVesselUsed &&
+    state.vessels.some((vessel) => vessel.length === state.capacity && isVesselUniform(vessel));
+}
+
+function shuffledVessels(state) {
+  const unsorted = state.vessels.map((_, index) => index).filter((index) => {
+    const vessel = state.vessels[index];
+    return vessel.length !== state.capacity || !isVesselUniform(vessel);
+  });
+  const pool = unsorted.flatMap((index) => state.vessels[index]);
+  const original = JSON.stringify(state.vessels);
+  const rng = rulesStream(state.seed).fork('shuffle:' + original);
+  for (let attempt = 0; attempt < 32; attempt++) {
+    const shuffled = rng.shuffle(pool);
+    const vessels = state.vessels.map((vessel) => vessel.slice());
+    let offset = 0;
+    for (const index of unsorted) {
+      const end = offset + vessels[index].length;
+      vessels[index] = shuffled.slice(offset, end);
+      offset = end;
+    }
+    if (attempt >= 16) {
+      const sources = unsorted.filter((index) => vessels[index].length);
+      if (!sources.length) return null;
+      const from = rng.pick(sources);
+      const targets = unsorted.filter((index) => index !== from && vessels[index].length < state.capacity);
+      if (targets.length) vessels[rng.pick(targets)].push(vessels[from].pop());
+    }
+    if (JSON.stringify(vessels) === original || vesselsSolved(vessels, state.capacity)) continue;
+    if (solve({ ...state, vessels }, { exact: false, maxNodes: 3500 }).solvable) return vessels;
+  }
+  return null;
+}
+
 export function canPour(state, from, to) {
   if (state.status !== 'active') return { ok: false, reason: INVALID.GAME_OVER };
   const n = state.vessels.length;
@@ -155,18 +217,20 @@ export function canPour(state, from, to) {
   const run = topRun(state, from);
   if (!run) return { ok: false, reason: INVALID.SOURCE_EMPTY };
   const dst = state.vessels[to];
+  if (collectingSamples(state) && (dst.length || run.color !== state.constraints.sampleColor ||
+      !state.constraints.sampleVessels.includes(to))) return { ok: false, reason: INVALID.SAMPLE_REQUIRED };
   if (dst.length >= state.capacity) return { ok: false, reason: INVALID.DEST_FULL };
   if (dst.length > 0 && dst[dst.length - 1] !== run.color) {
     return { ok: false, reason: INVALID.COLOR_MISMATCH };
   }
   const space = state.capacity - dst.length;
-  return { ok: true, color: run.color, layers: Math.min(run.layers, space) };
+  return { ok: true, color: run.color, layers: state.constraints?.singleUnit ? 1 : Math.min(run.layers, space) };
 }
 
 /**
- * All legal pours. By default excludes "pointless" pours (a uniform vessel
- * into an empty one — a pure shuffle that never helps), which hints and the
- * tutorial rely on. Gameplay still permits them via canPour.
+ * All legal pours. By default excludes transferring an entire uniform vessel
+ * into an empty one (swapping interchangeable vessels). Gameplay still permits
+ * those pours via canPour.
  */
 export function legalPours(state, { includePointless = false } = {}) {
   const out = [];
@@ -177,7 +241,7 @@ export function legalPours(state, { includePointless = false } = {}) {
     for (let to = 0; to < state.vessels.length; to++) {
       const r = canPour(state, from, to);
       if (!r.ok) continue;
-      if (!includePointless && uniform && state.vessels[to].length === 0) continue;
+      if (!includePointless && !collectingSamples(state) && uniform && r.layers === state.vessels[from].length && state.vessels[to].length === 0) continue;
       out.push({ from, to, color: r.color, layers: r.layers });
     }
   }
@@ -202,6 +266,7 @@ export function applyCommand(state, cmd) {
   }
   const dupIdx = state.appliedCommandIds.indexOf(cmd.id);
   if (dupIdx !== -1) return { state, events: [], duplicate: true };
+  if (cmd.type === 'add-vessel' || cmd.type === 'shuffle') return applyShelfAction(state, cmd);
   if (cmd.type !== 'pour') return { error: { reason: INVALID.OUT_OF_RANGE, message: `Unknown command type: ${cmd.type}` } };
   const check = canPour(state, cmd.from, cmd.to);
   if (!check.ok) {
@@ -257,6 +322,26 @@ export function applyCommand(state, cmd) {
   };
   return { state: next, events };
 }
+
+function applyShelfAction(state, cmd) {
+  const add = cmd.type === 'add-vessel';
+  if (state.status !== 'active') return shelfError(INVALID.GAME_OVER);
+  if (add && state.extraVesselUsed) return shelfError(INVALID.SPARE_ALREADY_PLACED);
+  if (add && !canAddVessel(state)) return shelfError(INVALID.SPARE_NOT_EARNED);
+  const vessels = add ? [...state.vessels, []] : state.constraints.shuffle ? shuffledVessels(state) : null;
+  if (!vessels) return shelfError(INVALID.SHUFFLE_UNAVAILABLE);
+  const requested = Number.isFinite(cmd.elapsedMs) ? Math.floor(cmd.elapsedMs) : state.elapsedMs;
+  return {
+    state: {
+      ...state, vessels, turn: state.turn + 1, elapsedMs: Math.max(state.elapsedMs, requested),
+      ...(add ? { extraVesselUsed: true } : {}),
+      appliedCommandIds: [...state.appliedCommandIds, cmd.id],
+    },
+    events: [{ type: cmd.type }],
+  };
+}
+
+function shelfError(reason) { return { error: { reason, message: INVALID_MESSAGES[reason] } }; }
 
 export function recordInvalid(state) {
   return { ...state, invalidActions: state.invalidActions + 1 };
@@ -329,12 +414,15 @@ export function deserialize(json) {
 }
 
 export function hashState(state) {
-  const canonical = [
+  const fields = [
     state.version, state.seed, state.colorCount, state.capacity,
     state.turn, state.moves, state.invalidActions, state.elapsedMs,
     state.status, state.terminalReason || '-',
     JSON.stringify(state.vessels),
-  ].join('|');
+  ];
+  if (state.constraints?.singleUnit) fields.push('single-unit');
+  if (state.constraints?.sampleVessels) fields.push(state.constraints.sampleColor, state.constraints.sampleVessels.join(','));
+  const canonical = fields.join('|');
   // fnv1a 32-bit
   let h = 0x811c9dc5;
   for (let i = 0; i < canonical.length; i++) {
@@ -410,9 +498,16 @@ export function solve(startState, { maxNodes = 200000, exact = null } = {}) {
   if (vesselsSolved(start, startState.capacity)) return { solvable: true, depth: 0, moves: [] };
   const useBfs = exact ?? (startState.colorCount <= 6);
   const probe = { ...startState, status: 'active' };
-  const seen = new Set([stateKey(start)]);
-  const expand = (vessels) => {
+  const samples = startState.constraints.sampleVessels;
+  const keyAt = (vessels, depth) => {
+    const moves = startState.moves + depth;
+    if (!samples || moves >= samples.length) return stateKey(vessels);
+    return `${moves}/${stateKey(samples.map((index) => vessels[index]))}/${stateKey(vessels.filter((_, index) => !samples.includes(index)))}`;
+  };
+  const seen = new Set([keyAt(start, 0)]);
+  const expand = (vessels, depth) => {
     probe.vessels = vessels;
+    probe.moves = startState.moves + depth;
     return legalPours(probe).map((p) => {
       const next = vessels.map((v) => v.slice());
       for (let k = 0; k < p.layers; k++) next[p.to].push(next[p.from].pop());
@@ -427,12 +522,12 @@ export function solve(startState, { maxNodes = 200000, exact = null } = {}) {
       const nextFrontier = [];
       for (const node of frontier) {
         if (++nodes > maxNodes) return { solvable: false, depth: null, moves: null };
-        for (const { pour, vessels } of expand(node.vessels)) {
+        for (const { pour, vessels } of expand(node.vessels, node.path.length)) {
           const path = [...node.path, [pour.from, pour.to]];
           if (vesselsSolved(vessels, startState.capacity)) {
             return { solvable: true, depth: path.length, moves: path };
           }
-          const key = stateKey(vessels);
+          const key = keyAt(vessels, path.length);
           if (!seen.has(key)) {
             seen.add(key);
             nextFrontier.push({ vessels, path });
@@ -451,12 +546,12 @@ export function solve(startState, { maxNodes = 200000, exact = null } = {}) {
   while (heap.size) {
     if (++nodes > maxNodes) return { solvable: false, depth: null, moves: null };
     const node = heap.pop();
-    for (const { pour, vessels } of expand(node.vessels)) {
+    for (const { pour, vessels } of expand(node.vessels, node.path.length)) {
       const path = [...node.path, [pour.from, pour.to]];
       if (vesselsSolved(vessels, startState.capacity)) {
         return { solvable: true, depth: path.length, moves: path };
       }
-      const key = stateKey(vessels);
+      const key = keyAt(vessels, path.length);
       if (!seen.has(key)) {
         seen.add(key);
         heap.push(path.length + breakpoints(vessels) * 3, { vessels, path });

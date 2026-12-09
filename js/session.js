@@ -138,6 +138,20 @@ export class GameSession {
     return { ok: true, events: res.events };
   }
 
+  shelfAction(type) {
+    if (!this._state || this._state.status !== 'active') return { ok: false, message: rules.INVALID_MESSAGES[rules.INVALID.GAME_OVER] };
+    this._syncClock();
+    const cmd = { id: `${this.sessionId}:${++this._cmdSeq}`, type, elapsedMs: this._accumMs };
+    const result = rules.applyCommand(this._state, cmd);
+    if (result.error) return { ok: false, message: result.error.message };
+    this._history.push(this._state);
+    this._state = result.state;
+    this._commands.push(cmd);
+    this._selected = null;
+    if (this._state.turn % 4 === 0) this._stateHashes.push({ turn: this._state.turn, hash: rules.hashState(this._state) });
+    return { ok: true };
+  }
+
   undo() {
     if (!this.canUndo) return false;
     this._state = this._history.pop();

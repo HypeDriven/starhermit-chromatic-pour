@@ -39,17 +39,21 @@ import { drawScreens } from "./screens.ts";
 import { applyTheme, initStyles, themeById } from "./style.ts";
 
 export type Level = ReturnType<typeof content.dailyLevel> & {
-  kind: string; vessels?: number[][]; mastery?: boolean; nameParts?: string[]; difficulty?: string; desc?: string;
-  parMoves: number | null; constraints: { moveLimit?: number; timeLimitMs?: number; noUndo?: boolean }; theme?: string;
+  kind: string; vessels?: number[][]; mastery?: boolean; nameParts?: string[]; difficulty?: string; desc?: string; season?: string; index?: number;
+  parMoves: number | null; constraints: {
+    moveLimit?: number; timeLimitMs?: number; noUndo?: boolean; singleUnit?: boolean; extraVessel?: boolean; shuffle?: boolean;
+    sampleColor?: number; sampleVessels?: number[];
+  }; theme?: string;
 };
 export type Lesson = (typeof content.LESSONS)[number];
-export type ModeKind = "journey" | "daily" | "practice" | "challenge" | "score-chase" | "lesson";
+export type ModeKind = "journey" | "daily" | "practice" | "challenge" | "season" | "shelf" | "score-chase" | "lesson";
+export const SHELF_PAGE_SIZE = 20;
 export type ScreenName = "title" | "modes" | "setup" | "play" | "results" | "help" | "settings" | "progression";
 export type Phase = "menu" | "tutorial" | "countdown" | "active" | "paused" | "resolving" | "results";
 export type OverlayName = "pause" | "confirm" | "drawer-left" | "drawer-right";
 type State = ReturnType<typeof rules.createGame>;
 type Result = ReturnType<GameSession["result"]>;
-export interface ConfirmView { title: string; body: string; confirm: string; run: () => void }
+export interface ConfirmView { title: string; body: string; confirm: string; run: () => void; positive?: boolean }
 export interface ResultsView {
   result: Result; stars: number; newAchievements: string[]; complete: boolean; reason: string | null;
   bestBefore: { score?: number } | null; ranked: boolean;
@@ -92,6 +96,9 @@ export const app = {
   signedOut: false,
   practiceSeed: freshSeed(),
   practiceDifficulty: "apprentice",
+  shelfBatch: 0,
+  shelfPage: 0,
+  shelfContinue: 0,
   chase: { board: 0, loading: false, rows: null as platform.BoardRow[] | null, ok: false },
 };
 export const round = {
@@ -99,6 +106,8 @@ export const round = {
   modeKind: "journey" as ModeKind,
   ranked: false,
   boardKey: null as string | null,
+  shuffleOptions: null as number | null,
+  sampleWarningUntil: 0,
   tutorial: null as { lesson: Lesson; stepIndex: number } | null,
   inputLocked: false,
   lockLeft: 0,
@@ -118,7 +127,12 @@ let suspendedAt = 0;
 export function freshSeed(): string { return `brew-${Math.random().toString(36).slice(2, 8)}`; }
 export function palette(): { name: string; hex: string }[] {
   const sets = content.COLOR_SETS as Record<string, { name: string; hex: string }[]>;
-  return sets[settings.palette] || sets.standard!;
+  const selected = sets[settings.palette] || sets.standard!;
+  const season = content.SEASONS.find(({ id }) => id === round.level?.season);
+  if (!season) return selected;
+  return season.colors.map((color, index) => ({
+    ...color, name: tr(color.name), hex: settings.palette === "standard" ? color.hex : selected[index]!.hex,
+  }));
 }
 export function colorDef(i: number): { name: string; hex: string } {
   const p = palette();
@@ -152,7 +166,9 @@ export function toast(text: string, kind: "info" | "achievement" | "hint" = "inf
   const shortLand = v.width > v.height && v.height <= 500;
   const offset = app.screen === "play" && !!session && (shortLand || v.width <= 700) ? 60 : 0; // the old distance from the edge − the stack's 16
   const style = ["toast", ...(kind === "achievement" ? ["toast-achievement"] : kind === "hint" ? ["toast-hint"] : [])];
-  ui.toast!(text, { duration: 4.2, style, announce: announced, offset });
+  // Never over the lesson card.
+  const card = app.screen === "play" && round.tutorial ? 130 : 0;
+  ui.toast!(text, { duration: 4.2, style, announce: announced, offset: offset + card });
 }
 export function notify(text: string): void { toast(text, "info", true); }
 export function showError(key: string): void {
@@ -173,10 +189,12 @@ const JOURNEY_SUFFIX: Record<string, string> = {
   Alembic: N("{name} Alembic"), Tincture: N("{name} Tincture"),
 };
 /** A level's name in the current language (level data stays English). */
-export function levelName(def: { kind?: string; nameParts?: string[] | null; id?: string; difficulty?: string; name?: string } | null): string {
+export function levelName(def: { kind?: string; nameParts?: string[] | null; id?: string; difficulty?: string; name?: string; index?: number } | null): string {
   if (!def) return "";
   if (def.kind === "journey" && def.nameParts) return tr(JOURNEY_SUFFIX[def.nameParts[1]!] || "{name}", { name: def.nameParts[0]! });
   if (def.kind === "daily" && /^daily-/.test(def.id || "")) return tr("Daily Draught {date}", { date: String(def.id).slice(6) });
+  if (def.kind === "season") return tr("{season} · {n}", { season: tr(def.name || ""), n: def.index ?? 0 });
+  if (def.kind === "shelf") return tr("Draught {n}", { n: def.index ?? 0 });
   if (def.kind === "practice" && def.difficulty) {
     const d = content.DIFFICULTIES.find((x) => x.id === def.difficulty);
     return tr("{level} Practice", { level: tr(d ? d.label : def.difficulty) });
@@ -186,7 +204,7 @@ export function levelName(def: { kind?: string; nameParts?: string[] | null; id?
 export function modeTitle(kind: string): string {
   return tr(({
     journey: N("Journey"), daily: N("Daily draught"), practice: N("Practice"),
-    challenge: N("Challenge"), "score-chase": N("Score chase"), lesson: N("Learn"),
+    challenge: N("Challenge"), season: N("Seasonal draughts"), shelf: N("Shelf catalogue"), "score-chase": N("Score chase"), lesson: N("Learn"),
   } as Record<string, string>)[kind] || N("Play"));
 }
 export function playSubLabel(): string {
@@ -201,6 +219,7 @@ export function constraintText(c: Level["constraints"] = {}): string {
   if (c.moveLimit) parts.push(tr("Move limit {n}", { n: c.moveLimit }));
   if (c.timeLimitMs) parts.push(tr("Time limit {time}", { time: fmtTime(c.timeLimitMs) }));
   if (c.noUndo) parts.push(tr("No undo"));
+  if (c.singleUnit) parts.push(tr("One unit per pour"));
   return parts.length ? parts.join(" · ") : tr("No special constraints");
 }
 
@@ -223,8 +242,8 @@ export function closeOverlay(): void {
   if (top === "pause") resumeRound();
 }
 /** A confirm dialog (the browser build's confirmDialog): `run` on confirm. */
-export function askConfirm(title: string, body: string, confirm: string, run: () => void): void {
-  app.confirm = { title, body, confirm, run };
+export function askConfirm(title: string, body: string, confirm: string, run: () => void, positive = false): void {
+  app.confirm = { title, body, confirm, run, positive };
   openOverlay("confirm");
 }
 export function confirmYes(): void {
@@ -242,7 +261,12 @@ export function goTitle(): void {
   showScreen("title", "btn-play");
 }
 export function goModes(): void { teardownRound(); app.phase = "menu"; showScreen("modes", "mode-journey"); }
-export function goProgression(): void { teardownRound(); app.phase = "menu"; showScreen("progression", "btn-progress-primary"); }
+export function goProgression(): void {
+  teardownRound();
+  app.phase = "menu";
+  const phone = frame().width / Math.max(0.01, ui.preferences().scale) < 720;
+  showScreen("progression", phone ? null : "btn-progress-primary");
+}
 /** Help or Settings, from the title or the pause menu (Back returns there). */
 export function openSub(name: "help" | "settings"): void {
   app.back = app.phase === "paused" ? "play" : app.screen === "results" ? "results" : "title";
@@ -262,7 +286,8 @@ export function backFromSub(): void {
 
 // ------------------------------------------------------------------ mode setup
 export function onPlay(): void {
-  if (!settings.tutorialDone) { openSetup("lesson"); return; }
+  // A newcomer lands on the first board, not on a list.
+  if (!settings.tutorialDone) { openSetup("lesson"); startLesson(content.LESSONS[0]!); return; }
   if (settings.lastMode && settings.lastMode !== "journey") { openSetup(settings.lastMode as ModeKind); return; }
   openSetup("journey");
 }
@@ -270,18 +295,29 @@ export function openSetup(kind: ModeKind): void {
   // Reached mid-round (Help → Replay the lessons while paused): leave the round first.
   if (session) leaveRound(false);
   app.setupKind = kind;
+  if (kind === "shelf") {
+    const entries = progression().shelf as Record<string, unknown>;
+    let index = 0;
+    while (index < content.SHELF_COUNT && entries[`shelf-${String(index + 1).padStart(4, "0")}`]) index++;
+    app.shelfContinue = Math.min(index, content.SHELF_COUNT - 1);
+    app.shelfBatch = content.SHELF_BATCHES.findIndex(({ start, count }) => app.shelfContinue < start + count);
+    app.shelfPage = Math.floor((app.shelfContinue - content.SHELF_BATCHES[app.shelfBatch]!.start) / SHELF_PAGE_SIZE);
+  }
   if (kind !== "lesson") platform.setSetting("lastMode", kind);
   app.phase = "menu";
   const focus: Record<ModeKind, string> = {
     journey: `stage-${Math.max(0, content.JOURNEY.findIndex((e) => !(progression().journey as Record<string, unknown>)[e.id]))}`,
     practice: `diff-${app.practiceDifficulty}`, challenge: `challenge-${content.CHALLENGES[0]!.id}`,
-    daily: "btn-daily-start", "score-chase": "btn-chase-start", lesson: `lesson-${content.LESSONS[0]!.id}`,
+    daily: "btn-daily-start", season: "season-first", shelf: "shelf-first", "score-chase": "btn-chase-start", lesson: `lesson-${content.LESSONS[0]!.id}`,
   };
   showScreen("setup", focus[kind]);
   if (kind === "score-chase") refreshChase();
 }
 export function journeyLevel(entry: (typeof content.JOURNEY)[number]): Level {
-  return { ...entry, kind: "journey", capacity: 4, constraints: entry.constraints || {}, contentVersion: content.CONTENT_VERSION ?? 1 } as unknown as Level;
+  const constraints = entry.constraints || {};
+  return { ...entry, kind: "journey", capacity: 4,
+    constraints: Object.keys(constraints).length ? constraints : { extraVessel: true },
+    contentVersion: content.CONTENT_VERSION ?? 1 } as unknown as Level;
 }
 export function challengeLevel(c: (typeof content.CHALLENGES)[number]): Level {
   return { ...c, kind: "challenge", capacity: 4, constraints: c.constraints || {}, contentVersion: content.CONTENT_VERSION ?? 1 } as unknown as Level;
@@ -321,7 +357,9 @@ export function refreshChase(i = app.chase.board): void {
 export function startPractice(): void {
   const seed = app.practiceSeed.trim() || freshSeed();
   app.practiceSeed = seed;
-  startLevel(content.practiceLevel(app.practiceDifficulty, seed) as Level, { ranked: false, boardKey: `practice-${app.practiceDifficulty}` });
+  const level = content.practiceLevel(app.practiceDifficulty, seed) as Level;
+  startLevel({ ...level, constraints: { ...level.constraints, extraVessel: true, shuffle: true } },
+    { ranked: false, boardKey: `practice-${app.practiceDifficulty}` });
 }
 export function startChase(): void {
   const b = chaseBoard();
@@ -331,6 +369,16 @@ export function startChase(): void {
 export function startDaily(): void {
   const level = content.dailyLevel(todayKey()) as Level;
   startLevel({ ...level, kind: "daily" }, { ranked: true, boardKey: level.id });
+}
+export function startSeasonLevel(level: (typeof content.SEASONS)[number]["levels"][number]): void {
+  if (content.activeSeason(todayKey())?.id !== level.season) { openSetup("season"); return; }
+  startLevel(level as unknown as Level, { ranked: false, boardKey: null });
+}
+export function startShelfLevel(index: number): void {
+  const level = content.shelfLevel(index);
+  if (!level) return;
+  app.setupKind = "shelf";
+  startLevel(level as unknown as Level, { ranked: false, boardKey: null });
 }
 export function startLesson(lesson: Lesson): void {
   round.tutorial = { lesson, stepIndex: 0 };
@@ -344,6 +392,8 @@ export function startLevel(level: Level, opts: { ranked: boolean; boardKey: stri
   round.level = level;
   round.ranked = !!opts.ranked;
   round.boardKey = opts.boardKey || null;
+  round.shuffleOptions = null;
+  round.sampleWarningUntil = 0;
   lastLevel = level;
   lastRanked = round.ranked;
   lastBoard = round.boardKey;
@@ -376,7 +426,9 @@ export function startLevel(level: Level, opts: { ranked: boolean; boardKey: stri
   showScreen("play");
   // preparing → lesson or countdown
   if (round.tutorial) enterTutorial();
-  else startCountdown();
+  // Only a race needs a starting gun: ranked and timed rounds count down, the rest show a live shelf at once.
+  else if (round.ranked || level.constraints?.timeLimitMs) startCountdown();
+  else beginActiveRound();
 }
 function startCountdown(): void {
   app.phase = "countdown";
@@ -461,6 +513,8 @@ const lastVessel = { i: -1, t: -Infinity };
 function canAct(): boolean { return !!session && !round.inputLocked && (app.phase === "active" || app.phase === "tutorial") && !app.overlays.length; }
 /** A vessel was activated (click, tap, Enter/Space or South on its widget, or the confirm key). */
 export function onVessel(i: number): void {
+  // A press during a pour lands it at once and then counts: no press is lost.
+  if (round.pour && (app.phase === "active" || app.phase === "tutorial") && !app.overlays.length) skipPour();
   if (!canAct() || !session) return;
   // One press, one activation: Enter on a focused vessel reaches both its
   // widget and the confirm action, and on a slow frame the key is already up
@@ -475,7 +529,7 @@ export function onVessel(i: number): void {
 type SelectResult = ReturnType<GameSession["selectVessel"]>;
 function handleSelectResult(res: SelectResult): void {
   const s = session!;
-  const r = res as { kind: string; index?: number; from?: number; to?: number; events?: { type: string }[]; message?: string; reselected?: boolean };
+  const r = res as { kind: string; index?: number; from?: number; to?: number; events?: { type: string }[]; reason?: string; message?: string; reselected?: boolean };
   if (r.kind === "selected") {
     const run = rules.topRun(s.state, r.index!);
     const def = run ? colorDef(run.color) : null;
@@ -492,8 +546,11 @@ function handleSelectResult(res: SelectResult): void {
   }
   if (r.kind === "pour") { doPour(r.events || [], r.from!, r.to!); return; }
   const idx = r.index ?? s.selected ?? 0;
+  if (r.reason === rules.INVALID.SAMPLE_REQUIRED) round.sampleWarningUntil = now() + 2.6;
   audio.play("invalid");
-  showInvalidOnVessel(idx, r.message ? tr(r.message) : tr("That pour is not allowed."));
+  const message = r.message ? tr(r.message) : tr("That pour is not allowed.");
+  showInvalidOnVessel(idx, message);
+  if (r.reason !== rules.INVALID.SAMPLE_REQUIRED) toast(message);
 }
 function showInvalidOnVessel(i: number, message: string): void {
   announce(message, true);
@@ -501,6 +558,8 @@ function showInvalidOnVessel(i: number, message: string): void {
 }
 function doPour(events: { type: string; color?: number; layers?: number; reason?: string }[], from: number, to: number): void {
   const pourEvt = events.find((e) => e.type === "pour");
+  round.shuffleOptions = null;
+  round.sampleWarningUntil = 0;
   const terminal = events.find((e) => e.type === "complete" || e.type === "failed") || null;
   const def = pourEvt ? colorDef(pourEvt.color!) : null;
   round.inputLocked = true;
@@ -537,16 +596,29 @@ export function skipPour(): void {
 export function doUndo(): void {
   if (!canAct() || !session) return;
   if (round.tutorial && !tutorialGate("undo")) return;
+  const moves = session.state?.moves;
   if (session.undo()) {
+    round.shuffleOptions = null;
+    round.sampleWarningUntil = 0;
     audio.play("undo");
     board.reset();
-    announce(tr("Last pour undone."));
+    announce(session.state?.moves === moves ? tr("Last action undone.") : tr("Last pour undone."));
     updateMusic();
     if (round.tutorial) advanceTutorial();
   } else {
     announce(round.level?.constraints?.noUndo ? tr("This challenge forbids undo.") : tr("Nothing to undo yet."), true);
     audio.play("invalid");
   }
+}
+export function useShelfTool(type: "add-vessel" | "shuffle"): void {
+  if (!canAct() || !session) return;
+  const result = session.shelfAction(type);
+  if (!result.ok) { announce(tr(result.message ?? ""), true); audio.play("invalid"); return; }
+  board.reset();
+  round.shuffleOptions = type === "shuffle" ? rules.legalPours(session.state, { includePointless: true }).length : null;
+  updateMusic();
+  audio.play("ui");
+  announce(type === "add-vessel" ? tr("An extra vessel is on the shelf.") : tr("Shelf shuffled."));
 }
 export function doHint(): void {
   if (!canAct() || !session || !settings.hintsEnabled) return;
@@ -679,7 +751,14 @@ function advanceTutorial(): void {
   announce(tr("Lesson complete."));
   round.tutorial = null;
   goTitle();
-  toast(tr("Lesson complete — the shelf approves."), "achievement"); // after goTitle: a toast stays where it was born
+  // Offer the first unsolved stage straight away; Cancel stays on the title.
+  const next = nextJourneyStage();
+  if (next) {
+    askConfirm(N("Lesson complete — the shelf approves."), N("Forty authored stages of growing subtlety. Earn up to three stars each."), N("Continue the Journey"), () => {
+      openSetup("journey");
+      startLevel(journeyLevel(next), { ranked: false, boardKey: null });
+    }, true);
+  } else toast(tr("Lesson complete — the shelf approves."), "achievement"); // after goTitle: a toast stays where it was born
 }
 
 // ------------------------------------------------------------------ outcomes
@@ -711,14 +790,15 @@ function buildResults(complete: boolean, reason: string | null): ResultsView {
   if (round.boardKey) { try { bestBefore = storage.loadBestScore(round.boardKey); } catch { bestBefore = null; } }
   const view: ResultsView = {
     result, stars: record.stars || 0, newAchievements: record.newAchievements || [], complete, reason, bestBefore,
-    ranked: round.ranked, lb: null, next: nextAction(),
+    ranked: round.ranked && !result.hintsUsed, lb: null, next: nextAction(),
   };
   // Ranked rounds keep their replay envelope; completed ones keep a local best
   // and, signed in, post their total to the StarHermit high-score board.
   if (round.ranked && round.boardKey) { try { storage.saveReplayEnvelope(env); } catch { /* best-effort */ } }
   if (round.boardKey && result.complete) {
     try { storage.saveBestScore(round.boardKey, { score: result.score.total, moves: result.moves, ms: result.elapsedMs }); } catch { /* best-effort */ }
-    if (round.ranked && platform.signedIn()) {
+    // A hinted solve stays a local best but never reaches the board.
+    if (view.ranked && platform.signedIn()) {
       view.lb = { pending: true };
       void platform.postLeaderboard(result.score.total).then((r) => {
         view.lb = r;
@@ -752,11 +832,24 @@ function nextAction(): ResultsView["next"] {
     const idx = content.JOURNEY.findIndex((e) => e.id === level.id);
     const n = content.JOURNEY[idx + 1];
     if (n) return { label: () => tr("Next: {name}", { name: levelName(n) }), run: () => startLevel(journeyLevel(n), { ranked: false, boardKey: null }) };
+    if (session?.state?.status === "complete") return { label: () => tr("Shelf catalogue"), run: () => openSetup("shelf") };
   }
   if (level?.kind === "challenge") {
     const idx = content.CHALLENGES.findIndex((c) => c.id === level.id);
     const n = content.CHALLENGES[idx + 1];
     if (n) return { label: () => tr("Next: {name}", { name: tr(n.name) }), run: () => startLevel(challengeLevel(n), { ranked: true, boardKey: n.id }) };
+  }
+  if (level?.kind === "season") {
+    const season = content.activeSeason(todayKey());
+    const next = season && season.id === level.season ? season.levels[level.index ?? 0] : null;
+    if (next) return { label: () => tr("Next: {name}", { name: levelName(next) }), run: () => startSeasonLevel(next) };
+    return { label: () => tr("Seasonal draughts"), run: () => openSetup("season") };
+  }
+  if (level?.kind === "shelf") {
+    const index = level.index ?? 0;
+    const next = session?.state?.status === "complete" && content.shelfLevel(index);
+    if (next) return { label: () => tr("Next: {name}", { name: levelName(next) }), run: () => startShelfLevel(index) };
+    return { label: () => tr("Shelf catalogue"), run: () => openSetup("shelf") };
   }
   if (level?.kind === "practice") {
     return { label: () => tr("Fresh practice seed"), run: () => { app.practiceSeed = freshSeed(); startPractice(); } };
@@ -765,7 +858,7 @@ function nextAction(): ResultsView["next"] {
   if (nextStage) return { label: () => tr("Journey: {name}", { name: levelName(nextStage) }), run: () => startLevel(journeyLevel(nextStage), { ranked: false, boardKey: null }) };
   return { label: () => tr("Practice a fresh shelf"), run: () => {
     app.practiceSeed = freshSeed();
-    startLevel(content.practiceLevel(app.practiceDifficulty, app.practiceSeed) as Level, { ranked: false, boardKey: null });
+    startPractice();
   } };
 }
 /** Replay the level just played. */
@@ -773,6 +866,11 @@ export function replayLevel(): void {
   const v = app.results;
   const level = lastLevel;
   if (!v || !level) return;
+  if (level.kind === "season") {
+    const entry = content.activeSeason(todayKey())?.levels.find(({ id }) => id === level.id);
+    if (entry) startSeasonLevel(entry); else openSetup("season");
+    return;
+  }
   audio.play("ui");
   startLevel(level, { ranked: lastRanked, boardKey: lastBoard });
 }

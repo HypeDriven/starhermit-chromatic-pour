@@ -39,7 +39,7 @@ const SPACING_X = 1.06;
 const ANIM = { CELEB_STAGGER: 0.13, CELEB_PULSE: 0.65, CELEB_ZOOM: 1.2, FAIL_DIM: 0.95, BURST_COUNT: 26 };
 
 const camera = new PerspectiveCamera(CAM.FOV, 16 / 9, 0.1, 60);
-renderer.camera = camera;
+renderer.camera = null;
 renderer.toneMapping = ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.1;
 
@@ -210,7 +210,7 @@ const flaskLiquids: MeshStandardMaterial[] = [];
 const tmpM = new Matrix4();
 
 function build(): void {
-  if (!look) return;
+  if (!look || usesFlatBackground()) return;
   const warm = theme.ambience !== "cool";
   const key = `${theme.id}|${look.budget.material}|${look.budget.segments}|${look.budget.woodTexture}|${look.budget.stoneTexture}|${look.detailed}|${look.reflections}`;
   if (key === builtKey && world) return;
@@ -483,14 +483,14 @@ let job: Job | null = null;
 let zoom = 1;
 /** A completed shelf: bursts of the palette's colours across the shelf and the camera's ease in (js/render.js makeAmbientCelebrationJob). */
 export function celebrate(): void {
-  if (reducedMotion) return;
+  if (reducedMotion || usesFlatBackground()) return;
   const spots = [];
   for (let i = 0; i < 6; i++) spots.push({ x: (fxRng.next() * 2 - 1) * 3.2, y: 1.2 + fxRng.next() * 1.6, z: -0.5 + fxRng.next() });
   job = { t: 0, kind: "celebrate", spots, fired: 0 };
 }
 /** A failed shelf: the lights dim and come back (makeFailJob). */
 export function fail(): void {
-  if (reducedMotion) return;
+  if (reducedMotion || usesFlatBackground()) return;
   job = { t: 0, kind: "fail", spots: [], fired: 0 };
 }
 /** Skip: settle whatever plays. */
@@ -528,10 +528,21 @@ export function setTheme(themeId: string, colors: string[]): void {
   build();
 }
 let envTex: Texture | null = null;
+export function usesFlatBackground(): boolean { return look?.preset === "low"; }
 /** The look for the frame's graphics level; cheap when nothing changed. */
 export function applyLook(next: Look): void {
   if (look && JSON.stringify(look) === JSON.stringify(next)) return;
   look = next;
+  if (usesFlatBackground()) {
+    renderer.camera = null;
+    renderer.ao = null;
+    renderer.bloom = null;
+    renderer.grade = null;
+    renderer.motionBlur = null;
+    renderer.antialias = next.antialias;
+    return;
+  }
+  renderer.camera = camera;
   const shadows = next.shadows > 0;
   renderer.shadowMap.enabled = shadows;
   keyLight.castShadow = shadows;
@@ -623,6 +634,7 @@ const pitch = (CAM.PITCH_DEG * PI) / 180;
 const look3 = new Vector2();
 /** Each frame: the job, sparks, the candle's flicker, orbs, motes and draughts (frozen with reduced motion), the dim and the camera. */
 export function update(dtIn: number): void {
+  if (usesFlatBackground()) return;
   const dt = Math.min(0.1, Math.max(0, dtIn));
   if (!reducedMotion) ambMs += dt * 1000;
   stepJob(dt);

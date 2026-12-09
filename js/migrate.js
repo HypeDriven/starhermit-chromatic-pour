@@ -69,7 +69,7 @@ export function fromBrowserSave(text) {
 // ---------------------------------------------------------------- settings
 
 const bool = (v) => typeof v === 'boolean';
-const MODE_KINDS = ['journey', 'daily', 'practice', 'challenge', 'score-chase'];
+const MODE_KINDS = ['journey', 'daily', 'practice', 'challenge', 'season', 'shelf', 'score-chase'];
 /** The game's own settings (game.<key> in the runtime's settings) with their checks. */
 export const GAME_SETTINGS = {
   palette: (v) => typeof v === 'string' && Object.prototype.hasOwnProperty.call(COLOR_SETS, v),

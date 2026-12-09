@@ -6,7 +6,7 @@ frames 10
 click Challenge
 until 120 The Measured Hand
 expect Ninety Heartbeats
-expect Move limit 40
+expect Move limit 24
 frames 10
 key Escape 2
 until 120 Score chase

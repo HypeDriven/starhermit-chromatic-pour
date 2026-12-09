@@ -1,0 +1,37 @@
+# viewport 960x600
+# Touch layout used by the Acer. Verify the first Journey pour and drawer undo,
+# including the restored vessel and move count.
+until 300 Daily draught
+frames 30
+touch =Journey
+until 120 The Journey
+frames 30
+touch Emberwine Prelude
+until 240 Vessel 4: empty
+frames 45
+expect =0 moves
+touch Vessel 1:
+frames 12
+touch =Vessel 4: empty
+frames 90
+expect =1 move
+expect Vessel 4: 1 layer, top Emberwine
+save tablet-poured
+touch =Toggle actions panel
+until 120 =Undo
+frames 30
+save tablet-drawer
+touch =Undo
+until 120 =0 moves
+expect =Vessel 4: empty
+expect Vessel 1: 4 layers, top Emberwine
+save tablet-undone
+touch =Toggle actions panel
+until 120 =Pause
+frames 30
+touch =Pause
+until 120 =Leave to title
+frames 30
+touch =Leave to title
+until 120 Daily draught
+save tablet-title

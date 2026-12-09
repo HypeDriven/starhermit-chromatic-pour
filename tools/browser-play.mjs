@@ -48,7 +48,7 @@ const url = `http://127.0.0.1:${server.address().port}/`;
 
 const browser = await chromium.launch({ channel: 'chrome', headless: true, args: ['--enable-unsafe-swiftshader', '--use-angle=swiftshader', '--enable-features=Vulkan'] });
 let failed = false;
-const play = [['click', 4, 4], ['shot', 'title'], ['key', 'Enter'], ['shot', 'lessons'], ['key', 'Enter'], ['wait', 6000], ['shot', 'play'],
+const play = [['click', 4, 4], ['shot', 'title'], ['key', 'Enter'], ['wait', 6000], ['shot', 'play'],
   ['key', 'Enter'], ['key', 'ArrowRight'], ['key', 'ArrowRight'], ['key', 'Enter'], ['wait', 3000], ['shot', 'poured'], ['key', 'KeyH'], ['shot', 'hint']];
 const views = [
   { name: 'desktop', viewport: { width: 1366, height: 768 }, steps: [...play] },

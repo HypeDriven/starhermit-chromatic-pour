@@ -9,7 +9,7 @@ import * as draw from "starhermit:draw";
 interface Shape { fill?: string; stroke?: string; strokeAlpha?: number; pupil?: string }
 const SHAPES: Shape[] = [
   { fill: "M12 3C12 3 5 12 5 16a7 7 0 0 0 14 0C19 12 12 3 12 3Z" }, // drop
-  { fill: "M12 2c2 5 6 7 6 12a6 6 0 0 1-12 0C6 9 10 7 12 2Z" }, // flame
+  { fill: "M13 2c0 4 7 6 7 13a8 7 0 0 1-16 0c0-4 2-7 4-9 0 3 1 5 3 5-2-4 0-7 2-9Z" }, // flame
   { fill: "M4 20C4 10 10 4 20 4c0 10-6 16-16 16Z", stroke: "M4 20C9 15 13 11 18 6" }, // leaf
   { fill: "M12 2l2.5 7H22l-6 4.5L18 21l-6-4.5L6 21l2-7.5L2 9h7.5Z" }, // star
   { fill: "M20 14A8 8 0 1 1 10 4a6.5 6.5 0 0 0 10 10Z" }, // moon

@@ -4,6 +4,7 @@
 // import time).
 
 import * as rules from './rules.js';
+import { SHELF } from './shelf.js';
 
 export const CONTENT_VERSION = 1;
 
@@ -163,7 +164,8 @@ export const LESSONS = [
       {
         text: 'Well poured. Pour the second vessel\u2019s top layer anywhere it is legal.',
         setup: L1_SETUP,
-        require: { kind: 'pour-color', color: 1 },
+        continues: true,
+        require: { kind: 'pour-color', from: 1, color: 1 },
         hintText: 'Vessel 2\u2019s top layer can go into the remaining empty glass.',
       },
     ],
@@ -316,13 +318,83 @@ function challenge(id, name, desc, colorCount, emptyVessels, constraints) {
 }
 
 export const CHALLENGES = [
-  challenge('c-measured', 'The Measured Hand', 'Six tinctures, forty pours. Count every motion.', 6, 2, { moveLimit: 40 }),
+  challenge('c-measured', 'The Measured Hand', 'Six tinctures, twenty-four pours. Count every motion.', 6, 2, { moveLimit: 24 }),
   challenge('c-heartbeats', 'Ninety Heartbeats', 'Solve six tinctures before the sand runs out: 90 seconds.', 6, 2, { timeLimitMs: 90000 }),
   challenge('c-lone-crucible', 'The Lone Crucible', 'Seven tinctures and only one empty vessel to think with.', 7, 1, {}),
   challenge('c-no-retreat', 'No Backward Step', 'Seven tinctures. Undo is sealed; commit to every pour.', 7, 2, { noUndo: true }),
   challenge('c-grand-decant', 'The Grand Decant', 'All ten tinctures against a five-minute glass.', 10, 2, { timeLimitMs: 300000 }),
   challenge('c-twin-fetters', 'Twin Fetters', 'Eight tinctures, sixty pours, two minutes. Both bind at once.', 8, 2, { moveLimit: 60, timeLimitMs: 120000 }),
+  {
+    ...challenge('c-dropwise', 'Drop by Drop', 'Take two separate samples, then sort one layer at a time.', 3, 2,
+      { singleUnit: true, sampleColor: 1, sampleVessels: [3, 4] }),
+    vessels: [[0, 2, 1, 1], [1, 0, 2, 2], [2, 0, 0, 1], [], []],
+  },
 ];
+
+/** @param {string} id @param {string} name @param {number} month @param {string} theme
+ * @param {[string, string][]} shades @param {number[][][]} boards */
+function makeSeason(id, name, month, theme, shades, boards) {
+  return {
+    id, name, month,
+    colors: shades.map(([name, hex], index) => ({ name, hex, shape: SHAPES[index] })),
+    levels: boards.map((board, index) => ({
+      id: `season-${id}-${index + 1}`, name, kind: 'season', season: id, index: index + 1,
+      seed: `${id}-bench-${index + 1}`, capacity: 4, colorCount: board.length, emptyVessels: 2,
+      vessels: [...board, [], []], constraints: {}, parMoves: null, theme, contentVersion: CONTENT_VERSION,
+    })),
+  };
+}
+
+export const SEASONS = [
+  makeSeason('winter', 'Winter draughts', 12, 'tidal', [
+    ['Frost white', '#e2f3ff'], ['Ice blue', '#61bed4'], ['Iris', '#8275d9'], ['Cranberry', '#ce526e'], ['Pine green', '#21866e'],
+  ], [
+    [[0, 1, 1, 2], [1, 2, 2, 0], [2, 0, 0, 1]],
+    [[0, 0, 2, 1], [1, 0, 1, 2], [2, 2, 1, 0]],
+    [[0, 1, 1, 2], [1, 2, 2, 3], [2, 3, 3, 0], [3, 0, 0, 1]],
+    [[0, 1, 2, 3], [1, 3, 0, 2], [2, 0, 3, 1], [3, 2, 1, 0]],
+    [[0, 1, 2, 2], [1, 2, 3, 3], [2, 3, 4, 4], [3, 4, 0, 0], [4, 0, 1, 1]],
+    [[0, 2, 1, 3], [1, 3, 2, 4], [2, 4, 3, 0], [3, 0, 4, 1], [4, 1, 0, 2]],
+  ]),
+  makeSeason('harvest', 'Harvest draughts', 10, 'aurum', [
+    ['Pumpkin orange', '#ea822c'], ['Wheat gold', '#e6c463'], ['Merlot', '#a94d76'], ['Olive green', '#8da149'], ['Maple red', '#bc4840'],
+  ], [
+    [[0, 0, 1, 2], [1, 2, 2, 0], [2, 1, 1, 0]],
+    [[0, 2, 0, 1], [2, 1, 2, 0], [1, 0, 1, 2]],
+    [[0, 0, 1, 2], [1, 1, 2, 3], [2, 2, 3, 0], [3, 3, 0, 1]],
+    [[0, 3, 2, 2], [1, 0, 3, 3], [2, 1, 0, 0], [3, 2, 1, 1]],
+    [[0, 0, 4, 3], [1, 1, 0, 4], [2, 2, 1, 0], [3, 3, 2, 1], [4, 4, 3, 2]],
+    [[0, 1, 4, 2], [1, 2, 0, 3], [2, 3, 1, 4], [3, 4, 2, 0], [4, 0, 3, 1]],
+  ]),
+];
+
+export function activeSeason(dateKey) {
+  const date = /^\d{4}-(\d{2})-(\d{2})$/.exec(dateKey);
+  if (!date || Number(date[2]) < 1 || Number(date[2]) > 31) return null;
+  return SEASONS.find((season) => season.month === Number(date[1])) || null;
+}
+
+let shelfSize = 0;
+export const SHELF_BATCHES = SHELF.map(({ colors, spare, boards }) => {
+  const batch = { start: shelfSize, count: boards.length, colors, spare };
+  shelfSize += boards.length;
+  return batch;
+});
+export const SHELF_COUNT = shelfSize;
+
+export function shelfLevel(index) {
+  if (!Number.isInteger(index) || index < 0 || index >= SHELF_COUNT) return null;
+  const batch = SHELF_BATCHES.findIndex(({ start, count }) => index >= start && index < start + count);
+  const { start, colors, spare } = SHELF_BATCHES[batch];
+  const [packed, proof] = SHELF[batch].boards[index - start];
+  const id = `shelf-${String(index + 1).padStart(4, '0')}`;
+  return {
+    id, name: '', kind: 'shelf', index: index + 1, seed: id, capacity: 4, colorCount: colors, emptyVessels: spare,
+    vessels: packed.split('|').map((glass) => Array.from(glass, Number)), proof,
+    constraints: {}, parMoves: parFromDepth(proof.length / 2), theme: THEMES[batch % THEMES.length].id,
+    contentVersion: CONTENT_VERSION,
+  };
+}
 
 // ---------------------------------------------------------------------------
 // Level construction helpers
@@ -403,8 +475,11 @@ export function buildLevelState(levelDef) {
 /** Look up a level by id across journey, challenges, and lessons. Daily ids
  *  are handled by the caller via dailyLevel(date). */
 export function getLevelById(id) {
+  const shelf = /^shelf-(\d{4})$/.exec(id);
+  if (shelf) return shelfLevel(Number(shelf[1]) - 1);
   return JOURNEY.find((l) => l.id === id)
     || CHALLENGES.find((l) => l.id === id)
+    || SEASONS.flatMap((season) => season.levels).find((level) => level.id === id)
     || LESSONS.find((l) => l.id === id)
     || null;
 }
@@ -427,7 +502,8 @@ function parFromDepth(depth) {
 export function parFor(levelDef, { maxNodes = 120000 } = {}) {
   if (Number.isInteger(levelDef.parMoves)) return levelDef.parMoves;
   const key = parKey(levelDef);
-  if (_parCache.has(key)) return _parCache.get(key);
+  // A cache hit must still stamp the def: the HUD and scoring read parMoves.
+  if (_parCache.has(key)) return (levelDef.parMoves = _parCache.get(key));
   const state = buildLevelState(levelDef);
   const sol = rules.solve(state, { maxNodes });
   if (!sol.solvable || sol.depth == null) return null;
@@ -447,7 +523,8 @@ export function validateContent({ maxNodes = 120000 } = {}) {
   const parUpdates = [];
   let checked = 0;
 
-  const defs = [...JOURNEY, ...CHALLENGES];
+  const defs = [...JOURNEY, ...CHALLENGES, ...SEASONS.flatMap((season) => season.levels),
+    ...Array.from({ length: SHELF_COUNT }, (_, index) => shelfLevel(index))];
   const refMs = Date.UTC(2026, 0, 15);
   for (let d = 0; d < 7; d++) defs.push(dailyLevel(new Date(refMs + d * 86400000)));
 
@@ -464,7 +541,7 @@ export function validateContent({ maxNodes = 120000 } = {}) {
       problems.push(`${def.id}: initial board is already solved`);
       continue;
     }
-    const sol = rules.solve(state, { maxNodes });
+    const sol = def.proof ? playProof(state, def.proof) : rules.solve(state, { maxNodes });
     if (!sol.solvable || sol.depth == null) {
       problems.push(`${def.id}: not solvable within ${maxNodes} nodes`);
       continue;
@@ -480,4 +557,15 @@ export function validateContent({ maxNodes = 120000 } = {}) {
   }
 
   return { ok: problems.length === 0, problems, checked, parUpdates };
+}
+
+function playProof(state, proof) {
+  const pairs = proof.match(/[0-9a-z]{2}/g);
+  if (!pairs || pairs.length * 2 !== proof.length) return { solvable: false, depth: null };
+  for (const [index, pair] of pairs.entries()) {
+    const result = rules.applyCommand(state, { type: 'pour', id: `proof-${index}`, from: parseInt(pair[0], 36), to: parseInt(pair[1], 36) });
+    if (result.error) return { solvable: false, depth: null };
+    state = result.state;
+  }
+  return { solvable: state.status === 'complete', depth: pairs.length };
 }

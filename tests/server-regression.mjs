@@ -107,6 +107,9 @@ try {
   const c = await submit(ch);
   check('challenge submit accepted', c.r.status === 200 && c.r.json?.accepted === true,
     `status=${c.r.status} ${JSON.stringify(c.r.json)}`);
+  const dropwise = await submit(content.getLevelById('c-dropwise'));
+  check('single-unit challenge replay accepted', dropwise.r.status === 200 && dropwise.r.json?.accepted === true,
+    `status=${dropwise.r.status} ${JSON.stringify(dropwise.r.json)}`);
 
   // 4. Score-chase evergreen board is accepted.
   const chase = content.practiceLevel('master', 'chase-evergreen');
