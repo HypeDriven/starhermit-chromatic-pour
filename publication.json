@@ -12,7 +12,7 @@
     "metadataSource": "starhermit.txt",
     "createdAt": "2026-09-01T07:00:58.967453+00:00",
     "coverArtSource": "manifest",
-    "coverArtUpdatedAt": "2026-12-17T13:42:06.893778+00:00",
+    "coverArtUpdatedAt": "2026-12-18T15:03:28.571716+00:00",
     "submittedByUserId": "2712e04e-461b-4d23-81ae-e40b429128a8",
     "submittedByUsername": "starhermit",
     "hosting": {
@@ -22,9 +22,9 @@
       "pinnedCommitSha": null,
       "deployedCommitSha": null,
       "deployError": null,
-      "deployedAt": "2026-12-17T13:42:06.869744+00:00",
+      "deployedAt": "2026-12-18T15:03:27.197995+00:00",
       "externalLaunchUrl": null,
-      "engineVersion": "1.71.0",
+      "engineVersion": "1.72.0",
       "deployWarning": null
     },
     "description": "Pour colored liquids between glass vessels until each holds a single color, using as few moves as possible.",
@@ -36,10 +36,10 @@
     "links": [],
     "isDisabled": false
   },
-  "publishedAt": "2026-12-17T13:42:07.025Z",
-  "sourceCommit": "efca66f900ea546ca7d8940c5fe88c335ea1a24d",
-  "bytesReceived": 3788848,
-  "archiveSha256": "89b849cfc77afb45b6f55bc5c4fcaf3201654cdbe7fa0a351d298f742cb959f5",
+  "publishedAt": "2026-12-18T15:03:28.773Z",
+  "sourceCommit": "96066de29c6415a051e6af8a7df811aa87875040",
+  "bytesReceived": 3788795,
+  "archiveSha256": "5b22d88a9fa6e5982d3ec77b3d5970e96dcbffc239733421f1624ca609c55258",
   "indexSha256": "e7e6772f79ac1204c9aa2b744f6c56471e6680cc855befea1cd5be3a8d896929",
   "result": {
     "staged": false,
@@ -48,10 +48,10 @@
     "clientPublished": true,
     "serverImageLoaded": false,
     "imageDigest": null,
-    "bytesReceived": 3788848,
+    "bytesReceived": 3788795,
     "mode": "replace",
     "filesRemoved": 0,
-    "engineVersion": "1.71.0",
+    "engineVersion": "1.72.0",
     "deployWarning": null
   },
   "liveVerification": {
